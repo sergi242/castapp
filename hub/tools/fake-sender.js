@@ -1,6 +1,6 @@
 'use strict';
 // Faux telephone : envoie un flux H.264 de test (ffmpeg) au hub. Sert aux tests sans telephone.
-// usage: node tools/fake-sender.js --name "Test 1" --source testsrc2 --size 360x640 --pin 1234 [--host localhost:8765]
+// usage: node tools/fake-sender.js --fp <empreinte> --name "Test 1" --source testsrc2 --size 360x640 --pin 1234 [--host localhost:8765]
 const { spawn } = require('child_process');
 const WebSocket = require('ws');
 
@@ -14,7 +14,19 @@ const pin = get('--pin', '0000');
 const platform = get('--platform', 'android');
 const duration = Number(get('--duration', 0));
 
-const ws = new WebSocket(`ws://${host}/ingest`);
+const fp = get('--fp', '').toLowerCase();
+const crypto = require('crypto');
+// meme logique que l'app Android : on n'accepte QUE le certificat dont l'empreinte SHA-256 est epinglee
+// Meme logique que les apps : on ne fait confiance QU'AU certificat dont l'empreinte est epinglee.
+// Verifie AVANT d'envoyer le PIN (l'evenement 'upgrade' precede 'open').
+const ws = new WebSocket(`wss://${host}/ingest`, { rejectUnauthorized: false });
+ws.on('upgrade', (res) => {
+  const raw = res.socket.getPeerCertificate().raw;
+  if (!raw || crypto.createHash('sha256').update(raw).digest('hex') !== fp) {
+    console.error('empreinte du certificat differente : connexion refusee');
+    process.exit(1);
+  }
+});
 let ff;
 let needKey = false;
 

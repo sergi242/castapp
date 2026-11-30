@@ -17,16 +17,17 @@
 <main id="grid"></main>
 <section id="empty">
   <p>Aucun écran connecté.</p>
-  <p class="hint">Android : ouvre l'app CastApp et appuie sur « Démarrer ».<br>iPhone : Centre de contrôle → Recopie de l'écran → choisis un « CastApp-iPhone ».</p>
+  <p class="hint">Clique sur « Connecter un appareil », puis scanne le QR code avec l'app CastApp sur Android.</p>
 </section>
 <dialog id="info">
   <h2>Connecter un appareil</h2>
   <div class="row">
     <img id="qr" alt="QR" width="180" height="180">
     <div>
-      <p>PIN : <strong id="pin" class="pin">----</strong></p>
+      <p>Scanne ce QR avec l'app CastApp.</p>
+      <p>PIN : <strong id="pin" class="pin">------</strong></p>
       <p>Adresse : <code id="addr">...</code></p>
-      <p class="hint">Les téléphones doivent être sur le même Wi-Fi.</p>
+      <p class="hint">🔒 Flux chiffré (TLS), certificat vérifié via le QR.<br>Même Wi-Fi requis.</p>
     </div>
   </div>
   <form method="dialog"><button>Fermer</button></form>

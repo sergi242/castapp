@@ -40,6 +40,7 @@ function makeTile(info) {
 function updateTile(t, info) {
   t.el.querySelector('.label').textContent = `${info.platform === 'ios' ? '' : info.platform === 'android' ? '' : ''}${info.name}`;
   t.el.dataset.name = info.name;
+  t.canvas.style.transform = info.rotation ? `rotate(${info.rotation}deg)` : '';
   t.el.dataset.platform = info.platform;
   layout();
 }
@@ -65,8 +66,11 @@ function resetDecoder(t) {
 function onFrame(t, flags, data) {
   if (flags & FLAG_CONFIG) {
     const codec = codecFromConfig(data);
-    t.config = data;
-    if (codec && codec !== t.codec) {
+    // on compare les OCTETS du SPS/PPS (pas seulement le profil) : une rotation/resolution
+    // differente garde le meme profil mais change le SPS.
+    const same = t.config && t.config.length === data.length && t.config.every((b, i) => b === data[i]);
+    t.config = data.slice();
+    if (codec && !same) {
       if (!t.decoder || t.decoder.state === 'closed') resetDecoder(t);
       t.decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: 'prefer-software' });
       t.codec = codec; t.gotKey = false;
