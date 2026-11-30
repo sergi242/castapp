@@ -1,0 +1,59 @@
+name: CastApp
+options:
+  bundleIdPrefix: app.castapp
+  deploymentTarget: { iOS: "15.0" }
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # A remplacer par ton Team ID Apple pour installer sur un iPhone :
+    # DEVELOPMENT_TEAM: XXXXXXXXXX
+targets:
+  CastApp:
+    type: application
+    platform: iOS
+    sources: [CastApp, Shared]
+    entitlements:
+      path: CastApp/CastApp.entitlements
+      properties:
+        com.apple.security.application-groups: [group.app.castapp]
+    info:
+      path: CastApp/Info.plist
+      properties:
+        CFBundleDisplayName: CastApp
+        UILaunchScreen: {}
+        CFBundleURLTypes:
+          - CFBundleURLName: app.castapp.pair
+            CFBundleURLSchemes: [castapp]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.castapp.ios
+    dependencies:
+      - target: CastBroadcast
+        embed: true
+  CastBroadcast:
+    type: app-extension
+    platform: iOS
+    sources: [CastBroadcast, Shared]
+    entitlements:
+      path: CastBroadcast/CastBroadcast.entitlements
+      properties:
+        com.apple.security.application-groups: [group.app.castapp]
+    info:
+      path: CastBroadcast/Info.plist
+      properties:
+        CFBundleDisplayName: CastApp Broadcast
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.castapp.ios.broadcast
+    # frameworks ReplayKit, VideoToolbox... sont lies automatiquement via import
+schemes:
+  CastApp:
+    build:
+      targets: { CastApp: all, CastBroadcast: all }

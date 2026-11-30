@@ -1,0 +1,73 @@
+import ReplayKit
+import CoreMedia
+
+/// Extension "Broadcast Upload" : recoit les images de l'ecran, les encode en H.264 et les envoie
+/// au PC en WSS avec certificat epingle. Meme protocole que Android (voir hub/src/protocol.js).
+class SampleHandler: RPBroadcastSampleHandler {
+    private var pairing: Pairing?
+    private var ws: PinnedWebSocket?
+    private let encoder = H264Encoder()
+    private var hostIndex = 0
+    private var accepted = false
+    private var lastRotation = -1
+    private let queue = DispatchQueue(label: "castapp.send")
+
+    override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        guard let p = Pairing.load() else {
+            finishBroadcastWithError(NSError(domain: "CastApp", code: 1, userInfo: [NSLocalizedDescriptionKey: "Aucun appairage : ouvre CastApp et scanne le QR du PC."]))
+            return
+        }
+        pairing = p
+        encoder.onConfig = { [weak self] d in self?.ws?.sendBinary(Data([1]) + d, droppable: false) }
+        encoder.onFrame = { [weak self] d, key in self?.ws?.sendBinary(Data([key ? 2 : 0]) + d, droppable: !key) }
+        connect()
+    }
+
+    /// Essaie chaque adresse candidate jusqu'a trouver le PC.
+    private func connect() {
+        guard let p = pairing else { return }
+        guard hostIndex < p.hosts.count else {
+            finishBroadcastWithError(NSError(domain: "CastApp", code: 2, userInfo: [NSLocalizedDescriptionKey: "PC introuvable ou certificat different."]))
+            return
+        }
+        let sock = PinnedWebSocket(fingerprint: p.fingerprint)
+        ws = sock
+        sock.onText = { [weak self] text in self?.handle(text) }
+        sock.onClose = { [weak self] in
+            guard let self = self else { return }
+            if self.accepted { self.finishBroadcastWithError(NSError(domain: "CastApp", code: 3, userInfo: [NSLocalizedDescriptionKey: "Connexion perdue"])) }
+            else { self.hostIndex += 1; self.connect() }
+        }
+        sock.connect(host: p.hosts[hostIndex], port: p.port)
+        let hello: [String: Any] = ["type": "hello", "name": UIDevice.current.name, "platform": "ios",
+                                    "width": Int(UIScreen.main.nativeBounds.width), "height": Int(UIScreen.main.nativeBounds.height), "pin": p.pin]
+        if let d = try? JSONSerialization.data(withJSONObject: hello), let s = String(data: d, encoding: .utf8) { sock.sendText(s) }
+    }
+
+    private func handle(_ text: String) {
+        guard let o = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], let t = o["type"] as? String else { return }
+        switch t {
+        case "accepted": accepted = true; encoder.requestKeyFrame()
+        case "keyframe": encoder.requestKeyFrame()
+        case "rejected":
+            finishBroadcastWithError(NSError(domain: "CastApp", code: 4, userInfo: [NSLocalizedDescriptionKey: (o["reason"] as? String) ?? "Refuse"]))
+        default: break
+        }
+    }
+
+    override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
+        guard sampleBufferType == .video, accepted, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        // orientation de l'appareil : envoyee a part, le dashboard fait la rotation
+        if let n = CMGetAttachment(sampleBuffer, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber {
+            let deg: Int
+            switch n.uint32Value { case 3: deg = 180; case 6: deg = 90; case 8: deg = 270; default: deg = 0 }
+            if deg != lastRotation {
+                lastRotation = deg
+                ws?.sendText("{\"type\":\"rotation\",\"degrees\":\(deg)}")
+            }
+        }
+        encoder.encode(pb, pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+    }
+
+    override func broadcastFinished() { encoder.stop(); ws?.close() }
+}

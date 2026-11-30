@@ -40,7 +40,7 @@ function makeTile(info) {
 function updateTile(t, info) {
   t.el.querySelector('.label').textContent = `${info.platform === 'ios' ? '' : info.platform === 'android' ? '' : ''}${info.name}`;
   t.el.dataset.name = info.name;
-  t.canvas.style.transform = info.rotation ? `rotate(${info.rotation}deg)` : '';
+  t.rotation = info.rotation || 0;
   t.el.dataset.platform = info.platform;
   layout();
 }
@@ -49,11 +49,12 @@ function resetDecoder(t) {
   try { t.decoder?.close(); } catch {}
   t.decoder = new VideoDecoder({
     output: (frame) => {
-      if (t.canvas.width !== frame.displayWidth || t.canvas.height !== frame.displayHeight) {
-        t.canvas.width = frame.displayWidth; t.canvas.height = frame.displayHeight;
-        layout();
-      }
-      t.ctx.drawImage(frame, 0, 0);
+      // rotation (iOS envoie l'orientation a part) : on tourne dans le canvas, pas en CSS
+      const r = t.rotation || 0, w = frame.displayWidth, h = frame.displayHeight;
+      const cw = r % 180 ? h : w, ch = r % 180 ? w : h;
+      if (t.canvas.width !== cw || t.canvas.height !== ch) { t.canvas.width = cw; t.canvas.height = ch; layout(); }
+      t.ctx.save(); t.ctx.translate(cw / 2, ch / 2); t.ctx.rotate(r * Math.PI / 180);
+      t.ctx.drawImage(frame, -w / 2, -h / 2); t.ctx.restore();
       frame.close();
       t.frames++;
       t.el.classList.add('live');
