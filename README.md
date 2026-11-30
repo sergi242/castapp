@@ -31,9 +31,9 @@ npm start -- --iphones 2     # + 2 récepteurs AirPlay (2 iPhone en parallèle)
 
 Le terminal affiche le **PIN** et l'adresse IP. Ouvre `http://localhost:8765`. Bouton « Connecter un appareil » = PIN + adresse + QR.
 
-Sécurité : le dashboard n'est accessible que depuis l'ordinateur (`--allow-remote-view` pour l'ouvrir au réseau). Un téléphone doit fournir le PIN pour apparaître. Le flux n'est pas chiffré (réseau local de confiance uniquement). Pare-feu : autoriser le port TCP 8765.
+Sécurité : le dashboard n'est accessible que depuis l'ordinateur (`` pour l'ouvrir au réseau). Un téléphone doit fournir le PIN pour apparaître. Le flux n'est pas chiffré (réseau local de confiance uniquement). Pare-feu : autoriser le port TCP 8765.
 
-Options : `--port N`, `--pin XXXX`, `--iphones N`, `--allow-remote-view`.
+Options : `--port N`, `--pin XXXX`, `--iphones N`, ``.
 
 ## 2. Android
 
