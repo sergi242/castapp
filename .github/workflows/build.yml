@@ -41,9 +41,11 @@ jobs:
           npm ci
           npx electron-builder --win --x64 --publish never
       - uses: actions/upload-artifact@v4
-        with: { name: castapp-windows, path: |
+        with:
+          name: castapp-windows
+          path: |
             hub/dist/*.exe
-            hub/dist/*.zip }
+            hub/dist/*.zip
 
   ios:
     runs-on: macos-latest
