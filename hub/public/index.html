@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CastApp</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>CastApp</h1>
+  <span id="count" class="pill">0 écran</span>
+  <span id="status" class="pill off">hors ligne</span>
+  <span class="spacer"></span>
+  <button id="infoBtn" type="button">Connecter un appareil</button>
+</header>
+<main id="grid"></main>
+<section id="empty">
+  <p>Aucun écran connecté.</p>
+  <p class="hint">Android : ouvre l'app CastApp et appuie sur « Démarrer ».<br>iPhone : Centre de contrôle → Recopie de l'écran → choisis un « CastApp-iPhone ».</p>
+</section>
+<dialog id="info">
+  <h2>Connecter un appareil</h2>
+  <div class="row">
+    <img id="qr" alt="QR" width="180" height="180">
+    <div>
+      <p>PIN : <strong id="pin" class="pin">----</strong></p>
+      <p>Adresse : <code id="addr">...</code></p>
+      <p class="hint">Les téléphones doivent être sur le même Wi-Fi.</p>
+    </div>
+  </div>
+  <form method="dialog"><button>Fermer</button></form>
+</dialog>
+<script src="app.js"></script>
+</body>
+</html>
