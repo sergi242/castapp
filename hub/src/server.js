@@ -305,5 +305,7 @@ if (require.main === module) {
     console.log(hub.usb?.available ? `  USB (ADB) : ${hub.usb.adbPath}` : '  USB (ADB) : adb introuvable');
     const a = hub.airplay.status();
     console.log(a.available ? `  AirPlay : UxPlay ${a.version}${a.enabled ? ` actif, PIN ${a.pin}` : ' (desactive, bouton dans le dashboard)'}` : `  AirPlay : ${a.error}`);
+    // Ctrl+C / arret : fermer proprement (arrete aussi les instances UxPlay)
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, () => { hub.close().finally(() => process.exit(0)); setTimeout(() => process.exit(0), 2000).unref(); });
   });
 }

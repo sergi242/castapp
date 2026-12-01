@@ -161,6 +161,8 @@ function createAirPlay(hub, opts = {}) {
   let enabled = false, pollTimer = null;
   const slots = [];
   const tcpPorts = (slot) => { const p = basePort + (slot.k - 1) * 10; return [p, p + 1, p + 2]; };
+  // jamais d'UxPlay orphelin (sinon au lancement suivant : ports pris -> plantage en boucle)
+  process.once('exit', () => { for (const s of slots) try { s.proc?.kill(); } catch { /* ignore */ } });
 
   function makeSlot(k) {
     const slot = {

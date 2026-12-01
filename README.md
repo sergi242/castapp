@@ -100,18 +100,18 @@ cmake .. -G Ninja && ninja && cmake --install . --prefix $HOME/../../ucrt64   # 
   ```powershell
   New-NetFirewallRule -DisplayName "UxPlay (CastApp)" -Direction Inbound -Program "C:\msys64\ucrt64\bin\uxplay.exe" -Action Allow -Profile Private -Protocol Any
   ```
-  Ports : mDNS UDP 5353 et, pour CastApp-*k*, TCP+UDP `7200+10(k-1)` à `+2` (7200-7202, 7210-7212, …). Le PC doit être en profil réseau **Privé**, et le Wi-Fi sans « isolation des clients ».
+  Ports : mDNS UDP 5353 et, pour CastApp-*k*, TCP+UDP `7200+10(k-1)` à `+2` (7200-7202, 7210-7212, …). Le PC doit être en profil réseau **Privé**, et le Wi-Fi sans « isolation des clients ». Vérifie avec `Get-NetConnectionProfile` : si le réseau est **Public**, passe-le en Privé (*Paramètres → Réseau et Internet → ton Wi-Fi → Type de profil réseau → Privé*). Sinon, la règle ci-dessus ne s'applique pas et l'iPhone voit le récepteur sans pouvoir s'y connecter.
 
 **Comment ça marche** : chaque instance est lancée avec `-n CastApp-k -nh -m <ID unique> -p <ports> -pin <code> -reg/-key <fichiers du dossier de données> -a -vrtp "config-interval=-1 ! udpsink host=127.0.0.1 port=<port local>"`. UxPlay déchiffre le flux et l'envoie en RTP H.264 au hub (`hub/src/airplay.js`), qui reconstitue les images (RFC 6184) et les envoie au dashboard comme pour l'app. Les logs d'UxPlay donnent le nom de l'iPhone (`connection request from …`) ; la fin de la recopie est détectée quand le processus UxPlay n'a plus de connexion TCP établie (vérifié toutes les 3 s). Si UxPlay plante en boucle (port pris, plugin GStreamer manquant…), le récepteur s'arrête et l'erreur s'affiche dans l'onglet *iPhone sans app*.
 
 **Limites (honnêtes)**
-- **Non testé avec un vrai iPhone ni un vrai UxPlay** : seul le chemin RTP → tuile est testé (voir *Tests*). Les options et messages d'UxPlay ont été vérifiés dans son code source (v1.74), pas en exécution.
+- **Pas encore testé avec un vrai iPhone.** Vérifié sur un PC Windows 11 avec UxPlay 1.74 compilé par MSYS2 : les 4 instances démarrent avec ces options (pipeline `-vrtp` accepté), écoutent sur leurs ports et sont toutes annoncées en mDNS (`_airplay._tcp`, CastApp-1 à 4) sur Ethernet et Wi-Fi. Le chemin RTP → tuile est testé à part (voir *Tests*).
 - **Pas inclus dans l'installeur** : UxPlay + GStreamer (plusieurs centaines de Mo) s'installent à part comme ci-dessus. (Piste : copier `uxplay.exe` + DLL/plugins GStreamer dans `resources\uxplay\` via `extraResources` d'electron-builder — non fait.)
 - **Wi-Fi uniquement** (AirPlay = découverte mDNS sur le réseau local), pas d'USB ni de Bluetooth.
 - **Pas de son** (`-a`), latence plus élevée que l'app, 30 i/s max.
 - Code AirPlay à **4 chiffres** (contre 6 pour l'app) ; un iPhone déjà appairé peut se reconnecter sans code : la **confirmation « Autoriser »** sur le PC reste demandée à chaque connexion.
 - Impossible de demander une image clé à l'iPhone : un dashboard ouvert en cours de route ou une erreur de décodage repartent de la dernière image clé (image parfois imparfaite quelques secondes). Si l'écran de l'iPhone ne bouge pas pendant 10 min, la tuile est retirée (elle revient au mouvement suivant, avec une nouvelle confirmation).
-- Plusieurs instances UxPlay sur un même PC : prévu par UxPlay (`-m` différent), mais non vérifié avec le mDNS intégré expérimental de la 1.74 ; en cas de souci, `CASTAPP_AIRPLAY_SLOTS=1` ou compiler avec Bonjour (`-DUSE_DNS_SD=1`).
+- Plusieurs instances UxPlay sur un même PC : avec le mDNS intégré (expérimental) de la 1.74, les 4 annonces sont bien visibles depuis le PC ; pas encore confirmé depuis un iPhone. En cas de souci : `CASTAPP_AIRPLAY_SLOTS=1`, ou compiler avec Bonjour (`-DUSE_DNS_SD=1`).
 
 ## Obtenir les apps (compilées par GitHub Actions)
 
