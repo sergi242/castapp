@@ -17,6 +17,7 @@ Trois applications :
 - **PIN à 6 chiffres** + **verrouillage anti brute-force** (5 échecs → blocage 1 min par IP, blocage global si trop d'échecs).
 - **Confirmation sur le PC** : chaque nouvel appareil doit être autorisé dans une fenêtre avant d'apparaître.
 - Le dashboard n'écoute que sur `127.0.0.1` (vérification Host/Origin contre DNS-rebinding) ; seul le port TLS est exposé au réseau.
+- **Recopie AirPlay (iPhone sans app)** : code AirPlay à 4 chiffres exigé par UxPlay + même confirmation « Autoriser » sur le PC ; la vidéo passe d'UxPlay au hub uniquement par `127.0.0.1` (paquets d'une autre adresse ignorés). Voir ses limites plus bas.
 - Limite : le QR affiché contient le PIN, ne le montre pas à n'importe qui. Réseau local uniquement, pas de relais internet.
 
 ## Utilisation
@@ -49,6 +50,49 @@ Jusqu'à **16 téléphones** en même temps, une tuile chacun ; la tuile **« + 
 ![mode agrandi](docs/dashboard-focus.png)
 
 Saisie manuelle possible dans l'app (« Le scan ne marche pas ? ») : adresse, code de sécurité et PIN sont affichés sur le PC sous le QR (« Saisie manuelle »).
+
+## iPhone sans app (AirPlay)
+
+Pour un iPhone/iPad **sans rien installer dessus** : la *Recopie de l'écran* native d'iOS vers le PC. Le PC fait tourner [UxPlay](https://github.com/FDH2/UxPlay) (récepteur AirPlay libre), une instance par iPhone ; chaque écran arrive comme une tuile normale de la grille (agrandir, plein écran, *Déconnecter*).
+
+**Utilisation**
+1. Dans CastApp (PC), bouton **« Recopie AirPlay : off »** en haut → il passe à *on*. Les récepteurs **CastApp-1 … CastApp-4** apparaissent (4 par défaut ; variable `CASTAPP_AIRPLAY_SLOTS=8` pour plus). Le réglage est mémorisé.
+2. iPhone sur le **même Wi-Fi** : Centre de contrôle → **Recopie de l'écran** → choisis un récepteur **libre** (*Connecter un appareil* → onglet *iPhone sans app* indique lesquels sont occupés).
+3. L'iPhone demande un **code AirPlay** : c'est le code à 4 chiffres affiché dans cet onglet (nouveau à chaque lancement de CastApp ; un iPhone déjà appairé peut ne plus le redemander).
+4. Sur le PC, **« Autoriser »**. La tuile apparaît, marquée *AirPlay*. *Déconnecter* coupe l'iPhone (le récepteur redémarre, prêt pour un autre).
+
+**Installer UxPlay sur le PC (une fois)** — il faut **UxPlay 1.73 ou plus** (option `-vrtp`). Il n'existe pas d'exécutable Windows officiel : on le compile avec MSYS2 (procédure du README d'UxPlay, ~15 min). Automatique :
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1 -AirPlay
+```
+Ce que fait le script (ou à la main, dans le terminal *MSYS2 UCRT64*) :
+```bash
+winget install MSYS2.MSYS2                      # (PowerShell) installe C:\msys64
+pacman -Syu
+pacman -S --needed git mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ninja \
+  mingw-w64-ucrt-x86_64-libplist mingw-w64-ucrt-x86_64-gstreamer mingw-w64-ucrt-x86_64-gst-plugins-base \
+  mingw-w64-ucrt-x86_64-gst-plugins-good mingw-w64-ucrt-x86_64-gst-plugins-bad mingw-w64-ucrt-x86_64-gst-libav
+git clone https://github.com/FDH2/UxPlay && cd UxPlay && mkdir build && cd build
+cmake .. -G Ninja && ninja && cmake --install . --prefix /ucrt64   # -> C:\msys64\ucrt64\bin\uxplay.exe
+```
+- **Découverte (Bonjour/mDNS)** : UxPlay 1.74 contient son propre mDNS (expérimental), rien d'autre à installer. Avec une version plus ancienne (ou `cmake -DUSE_DNS_SD=1`), installe d'abord le **Bonjour SDK for Windows** (`C:\Program Files\Bonjour SDK`) et le service Bonjour (fourni avec iTunes / Appareils Apple).
+- CastApp cherche `uxplay.exe` dans : variable `CASTAPP_UXPLAY`, `resources\uxplay\` à côté de l'app, `C:\msys64\ucrt64\bin`, `C:\msys64\mingw64\bin`, puis le `PATH`. Sinon le bouton reste grisé (« UxPlay introuvable » / « trop ancien »).
+- **Pare-feu** : autorise `uxplay.exe` sur les réseaux **privés** (fenêtre au 1er lancement, ou en PowerShell administrateur) :
+  ```powershell
+  New-NetFirewallRule -DisplayName "UxPlay (CastApp)" -Direction Inbound -Program "C:\msys64\ucrt64\bin\uxplay.exe" -Action Allow -Profile Private -Protocol Any
+  ```
+  Ports : mDNS UDP 5353 et, pour CastApp-*k*, TCP+UDP `7200+10(k-1)` à `+2` (7200-7202, 7210-7212, …). Le PC doit être en profil réseau **Privé**, et le Wi-Fi sans « isolation des clients ».
+
+**Comment ça marche** : chaque instance est lancée avec `-n CastApp-k -nh -m <ID unique> -p <ports> -pin <code> -reg/-key <fichiers du dossier de données> -a -d 1 -vrtp "config-interval=-1 ! udpsink host=127.0.0.1 port=<port local>"`. UxPlay déchiffre le flux et l'envoie en RTP H.264 au hub (`hub/src/airplay.js`), qui reconstitue les images (RFC 6184) et les envoie au dashboard comme pour l'app. Les logs d'UxPlay donnent le nom de l'iPhone (`connection request from …`) et la fin de connexion (`Open connections: 0`).
+
+**Limites (honnêtes)**
+- **Non testé avec un vrai iPhone ni un vrai UxPlay** : seul le chemin RTP → tuile est testé (voir *Tests*). Les options et messages d'UxPlay ont été vérifiés dans son code source (v1.74), pas en exécution.
+- **Pas inclus dans l'installeur** : UxPlay + GStreamer (plusieurs centaines de Mo) s'installent à part comme ci-dessus. (Piste : copier `uxplay.exe` + DLL/plugins GStreamer dans `resources\uxplay\` via `extraResources` d'electron-builder — non fait.)
+- **Wi-Fi uniquement** (AirPlay = découverte mDNS sur le réseau local), pas d'USB ni de Bluetooth.
+- **Pas de son** (`-a`), latence plus élevée que l'app, 30 i/s max.
+- Code AirPlay à **4 chiffres** (contre 6 pour l'app) ; un iPhone déjà appairé peut se reconnecter sans code : la **confirmation « Autoriser »** sur le PC reste demandée à chaque connexion.
+- Impossible de demander une image clé à l'iPhone : un dashboard ouvert en cours de route ou une erreur de décodage repartent de la dernière image clé (image parfois imparfaite quelques secondes). Si l'écran de l'iPhone ne bouge pas pendant 10 min, la tuile est retirée (elle revient au mouvement suivant, avec une nouvelle confirmation).
+- Plusieurs instances UxPlay sur un même PC : prévu par UxPlay (`-m` différent), mais non vérifié avec le mDNS intégré expérimental de la 1.74 ; en cas de souci, `CASTAPP_AIRPLAY_SLOTS=1` ou compiler avec Bonjour (`-DUSE_DNS_SD=1`).
 
 ## Obtenir les apps (compilées par GitHub Actions)
 
@@ -96,8 +140,11 @@ npm run dist                                  # fabriquer l'exe (sur Windows)
 
 ```bash
 cd hub && npm test      # ffmpeg + Playwright/Chromium requis
+npm run test:airplay    # seulement la recopie AirPlay
 ```
 Le test lance le hub, 3 faux téléphones (ffmpeg → H.264 → WSS épinglé) et un dashboard Chromium, puis vérifie : 3 tuiles distinctes décodées, late-join, déconnexion, PIN erroné refusé, **mauvaise empreinte refusée**, **ws:// non chiffré refusé**, **verrouillage après 5 échecs**, dashboard inaccessible avec un Host étranger, lancement USB refusé depuis une autre page web, liaisons classées (wifi/usb/bluetooth), tuile d'ajout, **agrandir / réduire** un écran.
+
+`tools/airplay-test.js` (sans iPhone ni UxPlay) : ffmpeg paquetise du H.264 en RTP (NAL simples, STAP-A, FU-A) et l'envoie aux ports locaux des récepteurs AirPlay, comme UxPlay avec `-vrtp`. Vérifie : reconstitution des images, perte de paquet (attente de l'image clé suivante), rebouclage du numéro de séquence, activation refusée depuis une autre page web, tuile `ios-airplay` décodée avec le nom de l'iPhone, confirmation PC et refus, *Agrandir* + *Déconnecter*, fin de connexion (`Open connections: 0`), désactivation.
 
 ## Protocole
 

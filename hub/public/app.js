@@ -11,7 +11,7 @@ let focusId = null; // telephone agrandi (null = grille)
 const addTile = document.createElement('button');
 addTile.type = 'button';
 addTile.className = 'add-tile';
-addTile.innerHTML = '<span class="plus">+</span><span>Ajouter un écran</span><small>Wi-Fi, USB ou Bluetooth</small>';
+addTile.innerHTML = '<span class="plus">+</span><span>Ajouter un écran</span><small>Wi-Fi, USB, Bluetooth ou AirPlay</small>';
 addTile.onclick = () => document.getElementById('infoBtn').click();
 grid.appendChild(addTile);
 
@@ -81,7 +81,7 @@ function updateTile(t, info) {
   if (info.transport) {
     const via = document.createElement('span');
     via.className = 'via';
-    via.textContent = `· ${LINK_NAMES[info.transport] || info.transport}`;
+    via.textContent = `· ${info.platform === 'ios-airplay' ? 'AirPlay' : (LINK_NAMES[info.transport] || info.transport)}`;
     label.appendChild(via);
   }
   t.el.dataset.transport = info.transport || '';
@@ -117,7 +117,7 @@ function onFrame(t, flags, data) {
     // differente garde le meme profil mais change le SPS.
     const same = t.config && t.config.length === data.length && t.config.every((b, i) => b === data[i]);
     t.config = data.slice();
-    if (codec && !same) {
+    if (codec && (!same || !t.decoder || t.decoder.state !== 'configured')) {
       if (!t.decoder || t.decoder.state === 'closed') resetDecoder(t);
       t.decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: 'prefer-software' });
       t.codec = codec; t.gotKey = false;
@@ -247,7 +247,31 @@ async function refreshInfo() {
   showLink('usbLink', 'USB', i.links.filter((l) => l.transport === 'usb'));
   showLink('btLink', 'Bluetooth', i.links.filter((l) => l.transport === 'bluetooth'));
   renderUsb(i.usb);
+  renderAirPlay(i.airplay);
 }
+
+// --- recopie AirPlay (UxPlay) : bouton on/off + recepteurs "CastApp-1", "CastApp-2", ...
+const apBtn = $('airplayBtn');
+function renderAirPlay(a) {
+  if (!a) return;
+  apBtn.setAttribute('aria-pressed', String(a.enabled));
+  apBtn.textContent = `Recopie AirPlay : ${a.enabled ? 'on' : 'off'}`;
+  apBtn.disabled = !a.available && !a.enabled;
+  apBtn.title = a.available ? "Recevoir la « Recopie de l'écran » d'un iPhone, sans app" : a.error;
+  const st = $('apState');
+  st.className = 'link ' + (a.enabled ? 'on' : 'off');
+  st.textContent = !a.available ? `${a.error} : installe UxPlay ${a.minVersion}+ (voir README).`
+    : a.enabled ? `Actif (UxPlay ${a.version}) : ${a.receivers.filter((r) => !r.busy).length} récepteur(s) libre(s)` : 'Désactivé : clique « Recopie AirPlay » en haut.';
+  $('apNames').replaceChildren(...(a.enabled ? a.receivers : []).map((r) => el('code', { textContent: r.name + (r.busy ? ' (occupé)' : '') })));
+  $('apPin').textContent = a.enabled ? a.pin : '----';
+}
+apBtn.onclick = async () => {
+  apBtn.disabled = true;
+  const on = apBtn.getAttribute('aria-pressed') !== 'true';
+  const r = await (await fetch(`/api/airplay?on=${on ? 1 : 0}`, { method: 'POST' })).json().catch(() => null);
+  if (r?.airplay) renderAirPlay(r.airplay); else apBtn.disabled = false;
+};
+fetch('/api/info').then((r) => r.json()).then((i) => renderAirPlay(i.airplay)).catch(() => {});
 
 for (const b of document.querySelectorAll('.tabs button')) {
   b.onclick = () => {

@@ -8,6 +8,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 app.setAppUserModelId('app.castapp.desktop');
 
 let win, hub;
+const PLATFORMS = { android: 'Android', ios: 'iPhone', 'ios-airplay': 'iPhone, AirPlay' };
 const LINK_NAMES = { wifi: 'Wi-Fi / réseau local', usb: 'USB', bluetooth: 'Bluetooth' };
 
 // Chaque nouvel appareil doit etre accepte a la main sur l'ordinateur (en plus du PIN).
@@ -15,8 +16,10 @@ async function approve(info) {
   const r = await dialog.showMessageBox(win, {
     type: 'question', buttons: ['Autoriser', 'Refuser'], defaultId: 1, cancelId: 1,
     title: 'Nouvel appareil',
-    message: `Autoriser « ${info.name} » (${info.platform}) à partager son écran ?`,
-    detail: `Liaison : ${LINK_NAMES[info.transport] || info.transport}\nAdresse : ${info.ip}`,
+    message: `Autoriser « ${info.name} » (${PLATFORMS[info.platform] || info.platform}) à partager son écran ?`,
+    detail: info.platform === 'ios-airplay'
+      ? `Recopie de l'écran (AirPlay)\n${info.ip}`
+      : `Liaison : ${LINK_NAMES[info.transport] || info.transport}\nAdresse : ${info.ip}`,
   });
   return r.response === 0;
 }

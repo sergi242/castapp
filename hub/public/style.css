@@ -61,5 +61,8 @@ ol.hint { padding-left:18px; margin:6px 0; }
 .link { font-size:13px; padding:6px 8px; border-radius:6px; background:var(--bg); }
 .link.on { color:var(--ok); } .link.off { color:var(--muted); }
 .tile .label .via { opacity:.7; margin-left:6px; }
+.toggle { background:var(--bg); color:var(--muted); }
+.toggle[aria-pressed="true"] { background:var(--ok); color:#fff; }
+.toggle:disabled { opacity:.5; cursor:default; }
 .pin { font:700 28px ui-monospace, monospace; letter-spacing:4px; }
 code { background:var(--bg); padding:2px 6px; border-radius:4px; }

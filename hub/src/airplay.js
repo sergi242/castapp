@@ -1,0 +1,284 @@
+'use strict';
+// Recopie AirPlay (iPhone sans app) : une instance UxPlay par "slot" (CastApp-1, CastApp-2, ...).
+// UxPlay dechiffre le flux de "Recopie de l'ecran" et, avec -vrtp, le renvoie en RTP H.264
+// (rtph264pay ... ! udpsink 127.0.0.1:<port>) au lieu de l'afficher. Ici on recoit ce RTP sur
+// la boucle locale, on reconstitue les images H.264 (RFC 6184) et on les pousse dans une tuile.
+//
+// Options UxPlay verifiees dans le source (uxplay.cpp v1.74) :
+//   -n nom  -nh  -m mac (Device ID, "use for concurrent UxPlays")  -p n (TCP+UDP n,n+1,n+2)
+//   -pin xxxx (4 chiffres)  -reg fichier  -key fichier  -a (pas d'audio)  -d 1 (log "Open connections: N")
+//   -vrtp pl : le pipeline devient "... h264parse ! rtph264pay <pl>"   (UxPlay >= 1.73)
+const dgram = require('dgram');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn, spawnSync } = require('child_process');
+const { FLAG_CONFIG, FLAG_KEY } = require('./protocol');
+
+const SC = Buffer.from([0, 0, 0, 1]);
+const annexB = (nals) => Buffer.concat(nals.flatMap((n) => [SC, n]));
+
+/**
+ * Depaquetiseur RTP H.264 (RFC 6184 : NAL simple, STAP-A, FU-A).
+ * onAU({ config: Buffer|null, frame: Buffer|null, key: bool, ssrc })
+ *  - config = SPS+PPS (Annex-B), frame = reste de l'image (sans AUD), key = contient un IDR.
+ *  - une image se termine sur le bit "marker" (ou au changement de timestamp).
+ *  - perte de paquet : on jette tout jusqu'au prochain IDR (sinon image corrompue).
+ */
+class H264Depacketizer {
+  constructor(onAU) {
+    this.onAU = onAU;
+    this.reset();
+  }
+
+  reset() {
+    this.nals = []; this.fu = null; this.ts = null; this.seq = null; this.ssrc = null;
+    this.broken = false; this.waitKey = true;
+  }
+
+  push(pkt) {
+    if (pkt.length < 13 || (pkt[0] >> 6) !== 2) return;
+    const cc = pkt[0] & 0x0f;
+    const ext = pkt[0] & 0x10;
+    const marker = !!(pkt[1] & 0x80);
+    const seq = pkt.readUInt16BE(2);
+    const ts = pkt.readUInt32BE(4);
+    const ssrc = pkt.readUInt32BE(8);
+    let off = 12 + cc * 4;
+    if (ext) { if (pkt.length < off + 4) return; off += 4 + pkt.readUInt16BE(off + 2) * 4; }
+    let end = pkt.length;
+    if (pkt[0] & 0x20) end -= pkt[end - 1]; // padding
+    if (off >= end) return;
+
+    if (this.ssrc !== null && ssrc !== this.ssrc) { this.reset(); }
+    this.ssrc = ssrc;
+    if (this.seq !== null && seq !== ((this.seq + 1) & 0xffff)) {
+      // paquet perdu (ou desordonne) : image courante inutilisable, on attend un IDR
+      this.broken = true; this.waitKey = true; this.fu = null;
+    }
+    this.seq = seq;
+    if (this.ts !== null && ts !== this.ts && (this.nals.length || this.fu)) this.flush();
+    this.ts = ts;
+
+    const p = pkt.subarray(off, end);
+    const type = p[0] & 0x1f;
+    if (type >= 1 && type <= 23) this.nals.push(Buffer.from(p));
+    else if (type === 24) { // STAP-A
+      let i = 1;
+      while (i + 2 <= p.length) {
+        const n = p.readUInt16BE(i); i += 2;
+        if (!n || i + n > p.length) break;
+        this.nals.push(Buffer.from(p.subarray(i, i + n))); i += n;
+      }
+    } else if (type === 28 && p.length > 2) { // FU-A
+      const start = p[1] & 0x80, stop = p[1] & 0x40;
+      if (start) this.fu = [Buffer.from([(p[0] & 0xe0) | (p[1] & 0x1f)]), Buffer.from(p.subarray(2))];
+      else if (this.fu) this.fu.push(Buffer.from(p.subarray(2)));
+      if (stop && this.fu) { this.nals.push(Buffer.concat(this.fu)); this.fu = null; }
+    }
+    if (marker) this.flush();
+  }
+
+  flush() {
+    const nals = this.nals; this.nals = []; this.fu = null;
+    const broken = this.broken; this.broken = false;
+    if (!nals.length) return;
+    const cfg = nals.filter((n) => [7, 8].includes(n[0] & 0x1f));
+    const rest = nals.filter((n) => ![7, 8, 9].includes(n[0] & 0x1f));
+    const key = rest.some((n) => (n[0] & 0x1f) === 5);
+    if (broken && !key) { this.waitKey = true; }
+    if (key && !broken) this.waitKey = false;
+    const frameOk = rest.length && !this.waitKey && !(broken && !key);
+    if (!cfg.length && !frameOk) return;
+    this.onAU({ config: cfg.length ? annexB(cfg) : null, frame: frameOk ? annexB(rest) : null, key, ssrc: this.ssrc });
+  }
+}
+
+/** Cherche uxplay.exe : CASTAPP_UXPLAY, a cote de l'app (resources/uxplay), MSYS2, puis PATH. */
+function findUxPlay() {
+  const exe = process.platform === 'win32' ? 'uxplay.exe' : 'uxplay';
+  const cands = [process.env.CASTAPP_UXPLAY,
+    process.resourcesPath && path.join(process.resourcesPath, 'uxplay', exe),
+    process.platform === 'win32' && 'C:\\msys64\\ucrt64\\bin\\uxplay.exe',
+    process.platform === 'win32' && 'C:\\msys64\\mingw64\\bin\\uxplay.exe'].filter(Boolean);
+  for (const c of cands) if (fs.existsSync(c)) return c;
+  const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['uxplay'], { encoding: 'utf8', windowsHide: true });
+  const first = r.status === 0 && r.stdout.split(/\r?\n/).find(Boolean);
+  return first || null;
+}
+
+function uxplayVersion(bin) {
+  const r = spawnSync(bin, ['-v'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+  const m = /UxPlay version ([\d.]+)/i.exec(`${r.stdout || ''}${r.stderr || ''}`);
+  return m ? m[1] : null;
+}
+const versionOk = (v) => { if (!v) return false; const [a, b] = v.split('.').map(Number); return a > 1 || (a === 1 && b >= 73); };
+
+/**
+ * Gestionnaire AirPlay attache au hub.
+ * hub = { approve, canAddSession, addSession, pushFrame, removeSession }
+ * opts : slots (4), prefix ('CastApp'), basePort (7200), dataDir, idleMs, spawn (false = tests : pas d'UxPlay,
+ *        seulement les ports UDP), bin (chemin uxplay), pin (4 chiffres)
+ */
+function createAirPlay(hub, opts = {}) {
+  const count = Math.max(1, Math.min(16, opts.slots ?? (Number(process.env.CASTAPP_AIRPLAY_SLOTS) || 4)));
+  const prefix = opts.prefix || 'CastApp';
+  const basePort = opts.basePort ?? 7200;
+  const dataDir = opts.dataDir || path.join(os.homedir(), '.castapp');
+  const idleMs = opts.idleMs ?? 10 * 60_000; // filet de securite : l'iPhone n'envoie rien si l'ecran ne bouge pas
+  const doSpawn = opts.spawn !== false;
+  const pin = opts.pin || String(crypto.randomInt(1, 10000)).padStart(4, '0');
+  const bin = doSpawn ? (opts.bin !== undefined ? opts.bin : findUxPlay()) : null;
+  const version = bin ? uxplayVersion(bin) : null;
+  const available = !doSpawn || (!!bin && versionOk(version));
+  const log = opts.log || ((...a) => console.log('[airplay]', ...a));
+
+  let enabled = false;
+  const slots = [];
+
+  function makeSlot(k) {
+    const slot = {
+      k, name: `${prefix}-${k}`, port: 0, udp: null, proc: null, state: 'idle', session: null,
+      blockedSsrc: null, gen: 0, client: null, pendingCfg: null, pendingKey: null, idleTimer: null, restartTimer: null,
+    };
+    slot.depack = new H264Depacketizer((au) => onAU(slot, au));
+    return slot;
+  }
+
+  function endSession(slot, why) {
+    clearTimeout(slot.idleTimer);
+    slot.gen++;
+    if (slot.session) { log(`${slot.name}: fin (${why})`); hub.removeSession(slot.session); }
+    slot.session = null; slot.state = 'idle'; slot.pendingCfg = slot.pendingKey = null; slot.client = null;
+    slot.depack.reset();
+  }
+
+  // Coupe l'iPhone : on bloque ce flux (SSRC) et on relance UxPlay (nouvelle instance = nouveau SSRC).
+  function drop(slot, why) {
+    slot.blockedSsrc = slot.depack.ssrc;
+    endSession(slot, why);
+    if (slot.proc) { const p = slot.proc; slot.proc = null; p.kill(); }
+  }
+
+  function armIdle(slot) {
+    clearTimeout(slot.idleTimer);
+    slot.idleTimer = setTimeout(() => endSession(slot, 'inactif'), idleMs);
+  }
+
+  async function onAU(slot, au) {
+    if (au.ssrc === slot.blockedSsrc) return;
+    armIdle(slot);
+    if (slot.state === 'live') {
+      if (au.config) hub.pushFrame(slot.session, FLAG_CONFIG, au.config);
+      if (au.frame) hub.pushFrame(slot.session, au.key ? FLAG_KEY : 0, au.frame);
+      return;
+    }
+    // avant l'autorisation : on garde les derniers SPS/PPS et IDR pour afficher tout de suite apres
+    if (au.config) slot.pendingCfg = au.config;
+    if (au.frame && au.key) slot.pendingKey = au.frame;
+    if (slot.state !== 'idle' || !slot.pendingCfg) return;
+    slot.state = 'pending';
+    const gen = slot.gen;
+    const info = {
+      name: (slot.client?.name || 'iPhone').slice(0, 40) + ` (${slot.name})`,
+      platform: 'ios-airplay', transport: 'wifi', ip: slot.client?.model ? `AirPlay · ${slot.client.model}` : 'AirPlay',
+      width: 0, height: 0,
+    };
+    let ok = hub.canAddSession();
+    if (ok) { try { ok = await hub.approve(info); } catch { ok = false; } }
+    if (gen !== slot.gen || slot.state !== 'pending') return; // l'iPhone a arrete entre-temps
+    if (!ok || !hub.canAddSession()) { drop(slot, 'refuse'); return; }
+    slot.state = 'live';
+    slot.session = hub.addSession(info, {
+      requestKeyframe: () => false, // impossible de demander un IDR a l'iPhone (le hub renvoie le dernier en cache)
+      kick: () => drop(slot, 'deconnecte depuis le dashboard'),
+    });
+    log(`${slot.name}: ${info.name} affiche (tuile ${slot.session.id})`);
+    if (slot.pendingCfg) hub.pushFrame(slot.session, FLAG_CONFIG, slot.pendingCfg);
+    if (slot.pendingKey) hub.pushFrame(slot.session, FLAG_KEY, slot.pendingKey);
+    slot.pendingCfg = slot.pendingKey = null;
+  }
+
+  // Lignes de log UxPlay (stdout) : qui se connecte, et fin de connexion.
+  function onLog(slot, line) {
+    const req = /connection request from (.*) \((.*)\) with deviceID = (.*)$/.exec(line);
+    if (req) { slot.client = { name: req[1].trim(), model: req[2].trim(), id: req[3].trim() }; return; }
+    const oc = /Open connections: (\d+)/.exec(line);
+    if ((oc && oc[1] === '0') || /lost connection with client/.test(line)) endSession(slot, 'iPhone deconnecte');
+  }
+
+  function startProc(slot) {
+    if (!enabled || !doSpawn || slot.proc) return;
+    const keyDir = path.join(dataDir, 'airplay');
+    fs.mkdirSync(keyDir, { recursive: true });
+    const mac = `02:ca:57:00:00:${slot.k.toString(16).padStart(2, '0')}`;
+    const args = ['-n', slot.name, '-nh', '-m', mac, '-p', String(basePort + (slot.k - 1) * 10),
+      '-pin', pin, '-reg', path.join(keyDir, `register-${slot.k}.txt`), '-key', path.join(keyDir, `key-${slot.k}.pem`),
+      '-a', '-d', '1',
+      '-vrtp', `config-interval=-1 ! udpsink host=127.0.0.1 port=${slot.port}`];
+    const p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    slot.proc = p;
+    let buf = '';
+    const onData = (d) => {
+      buf += d.toString('utf8');
+      const lines = buf.split(/\r?\n/); buf = lines.pop();
+      for (const l of lines) onLog(slot, l);
+    };
+    p.stdout.on('data', onData); p.stderr.on('data', onData);
+    p.on('error', (e) => log(`${slot.name}: ${e.message}`));
+    p.on('exit', (code) => {
+      if (slot.proc === p) slot.proc = null;
+      endSession(slot, `UxPlay arrete (${code})`);
+      // relance (apres "Deconnecter", refus, ou plantage) tant que la recopie est activee
+      clearTimeout(slot.restartTimer);
+      if (enabled) slot.restartTimer = setTimeout(() => startProc(slot), 1500);
+    });
+    log(`${slot.name} pret (ports ${basePort + (slot.k - 1) * 10}-${basePort + (slot.k - 1) * 10 + 2}, RTP 127.0.0.1:${slot.port})`);
+  }
+
+  async function openSlot(k) {
+    const slot = makeSlot(k);
+    const udp = dgram.createSocket('udp4');
+    udp.on('message', (m, rinfo) => { if (rinfo.address === '127.0.0.1') slot.depack.push(m); }); // boucle locale uniquement
+    udp.on('error', (e) => log(`${slot.name} UDP: ${e.message}`));
+    await new Promise((resolve, reject) => { udp.once('error', reject); udp.bind(0, '127.0.0.1', resolve); });
+    try { udp.setRecvBufferSize(4 * 1024 * 1024); } catch { /* ignore */ }
+    slot.udp = udp; slot.port = udp.address().port;
+    return slot;
+  }
+
+  return {
+    pin, available, version, bin, slots,
+    get enabled() { return enabled; },
+    status() {
+      return {
+        available, enabled, version, pin, minVersion: '1.73',
+        error: available ? null : (bin ? `UxPlay ${version || '?'} trop ancien (1.73+ requis)` : 'UxPlay introuvable'),
+        receivers: (enabled ? slots : []).map((s) => ({ name: s.name, busy: s.state !== 'idle', running: !doSpawn || !!s.proc })),
+      };
+    },
+    async setEnabled(on) {
+      on = !!on;
+      if (on && !available) return false;
+      if (on === enabled) return true;
+      enabled = on;
+      if (on) {
+        for (let k = 1; k <= count; k++) slots.push(await openSlot(k));
+        slots.forEach(startProc);
+      } else {
+        for (const s of slots.splice(0)) {
+          clearTimeout(s.restartTimer);
+          endSession(s, 'recopie desactivee');
+          if (s.proc) { const p = s.proc; s.proc = null; p.kill(); }
+          s.udp?.close();
+        }
+      }
+      return true;
+    },
+    close() { return this.setEnabled(false); },
+    _onLog: onLog, // tests
+  };
+}
+
+module.exports = { createAirPlay, H264Depacketizer, findUxPlay };

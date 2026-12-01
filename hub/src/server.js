@@ -11,6 +11,7 @@ const { FLAG_CONFIG, FLAG_KEY } = require('./protocol');
 const { loadOrCreateCert } = require('./cert');
 const { PROFILES, links, transportForLocalAddress } = require('./links');
 const { createUsbManager } = require('./adb');
+const { createAirPlay } = require('./airplay');
 
 const PUBLIC = path.join(__dirname, '..', 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
@@ -27,7 +28,8 @@ async function createHub(opts = {}) {
   const dashboardPort = opts.dashboardPort ?? 8766;   // HTTP, loopback uniquement : dashboard (/view)
   const pin = opts.pin ?? String(crypto.randomInt(0, 1000000)).padStart(6, '0');
   const approve = opts.approve || (async () => true); // hook : accepter un nouvel appareil ?
-  const tls = await loadOrCreateCert(opts.dataDir || path.join(os.homedir(), '.castapp'));
+  const dataDir = opts.dataDir || path.join(os.homedir(), '.castapp');
+  const tls = await loadOrCreateCert(dataDir);
 
   let nextId = 1;
   const sessions = new Map();
@@ -73,12 +75,19 @@ async function createHub(opts = {}) {
       return json(200, {
         pin, port, ips, links: ls, qr, qrText, fingerprint: tls.fingerprint, hostname: os.hostname(),
         usb: { available: !!usb?.available, devices: usb ? usb.list() : [] },
+        airplay: airplay.status(),
       });
     }
+    // actions : POST + Origin du dashboard obligatoires (une page web tierce ne peut pas les declencher)
+    const actionOk = () => req.method === 'POST' && allowedHosts.has((req.headers.origin || '').replace(/^https?:\/\//, ''));
+    if (url.pathname === '/api/airplay') {
+      if (!actionOk()) return json(403, { ok: false });
+      const ok = await airplay.setEnabled(url.searchParams.get('on') === '1');
+      saveSettings({ airplay: airplay.enabled });
+      return json(ok ? 200 : 503, { ok, airplay: airplay.status() });
+    }
     if (url.pathname === '/api/usb/launch') {
-      // action : POST + Origin du dashboard obligatoires (une page web tierce ne peut pas la declencher)
-      const origin = req.headers.origin || '';
-      if (req.method !== 'POST' || !allowedHosts.has(origin.replace(/^https?:\/\//, ''))) return json(403, { ok: false });
+      if (!actionOk()) return json(403, { ok: false });
       if (!usb?.available) return json(503, { ok: false, error: 'adb introuvable' });
       const serial = url.searchParams.get('serial') || '';
       return json(200, await usb.launch(serial));
@@ -104,6 +113,32 @@ async function createHub(opts = {}) {
     wssView.handleUpgrade(req, socket, head, (ws) => onViewer(ws));
   });
 
+  // ---- sessions generiques (WSS /ingest ou AirPlay) : meme tuile, meme diffusion aux dashboards
+  const canAddSession = () => sessions.size < MAX_SESSIONS;
+  function addSession(info, { requestKeyframe = () => false, kick = () => {} } = {}) {
+    const session = { id: nextId++, ...info, rotation: info.rotation || 0, config: null, key: null, requestKeyframe, kick };
+    sessions.set(session.id, session);
+    sendViewers({ type: 'add', session: publicInfo(session) });
+    return session;
+  }
+  function pushFrame(session, flags, payload) {
+    if (flags & FLAG_CONFIG) session.config = Buffer.from(payload);
+    if (flags & FLAG_KEY) session.key = Buffer.from(payload);
+    const out = pack(session.id, flags, payload);
+    for (const v of viewers) if (v.readyState === 1 && v.bufferedAmount < 4 * 1024 * 1024) v.send(out, { binary: true });
+  }
+  function updateSession(session) { sendViewers({ type: 'update', session: publicInfo(session) }); }
+  function removeSession(session) {
+    if (sessions.get(session.id) !== session) return;
+    sessions.delete(session.id); sendViewers({ type: 'remove', id: session.id });
+  }
+
+  // ---- recopie AirPlay (UxPlay -> RTP local -> tuile), activable depuis le dashboard
+  const settingsFile = path.join(dataDir, 'settings.json');
+  const loadSettings = () => { try { return JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch { return {}; } };
+  const saveSettings = (patch) => { try { fs.writeFileSync(settingsFile, JSON.stringify({ ...loadSettings(), ...patch })); } catch { /* ignore */ } };
+  const airplay = createAirPlay({ approve, canAddSession, addSession, pushFrame, removeSession }, { dataDir, ...(opts.airplay || {}) });
+
   function onViewer(ws) {
     viewers.add(ws);
     ws.on('close', () => viewers.delete(ws));
@@ -112,7 +147,7 @@ async function createHub(opts = {}) {
     for (const s of sessions.values()) { // late-join
       if (s.config) sendBin(ws, s.id, FLAG_CONFIG, s.config);
       if (s.key) sendBin(ws, s.id, FLAG_KEY, s.key);
-      if (s.ws.readyState === 1) s.ws.send('{"type":"keyframe"}');
+      s.requestKeyframe();
     }
     ws.on('message', (m, isBin) => {
       if (isBin) return;
@@ -120,8 +155,10 @@ async function createHub(opts = {}) {
         const msg = JSON.parse(m.toString());
         const s = sessions.get(msg.id);
         if (!s) return;
-        if (msg.type === 'need-keyframe' && s.ws.readyState === 1) s.ws.send('{"type":"keyframe"}');
-        else if (msg.type === 'kick') s.ws.close(4000, 'kicked');
+        if (msg.type === 'need-keyframe') {
+          // AirPlay : impossible de demander une image cle a l'iPhone -> on renvoie la derniere en cache
+          if (!s.requestKeyframe()) { if (s.config) sendBin(ws, s.id, FLAG_CONFIG, s.config); if (s.key) sendBin(ws, s.id, FLAG_KEY, s.key); }
+        } else if (msg.type === 'kick') s.kick();
       } catch { /* ignore */ }
     });
   }
@@ -145,7 +182,7 @@ async function createHub(opts = {}) {
           ws.send(JSON.stringify({ type: 'rejected', reason: 'PIN invalide' }));
           return ws.close(4003, 'bad pin');
         }
-        if (sessions.size >= MAX_SESSIONS) { ws.send(JSON.stringify({ type: 'rejected', reason: 'Trop d\'ecrans' })); return ws.close(4004, 'full'); }
+        if (!canAddSession()) { ws.send(JSON.stringify({ type: 'rejected', reason: 'Trop d\'ecrans' })); return ws.close(4004, 'full'); }
         const info = {
           name: String(h.name || 'Appareil').slice(0, 40),
           platform: ['android', 'ios'].includes(h.platform) ? h.platform : 'other',
@@ -157,11 +194,13 @@ async function createHub(opts = {}) {
         if (!ok) { ws.send(JSON.stringify({ type: 'rejected', reason: 'Refuse sur l\'ordinateur' })); return ws.close(4006, 'denied'); }
         if (ws.readyState !== 1) return;
         clearTimeout(helloTimer);
-        session = { id: nextId++, ...info, rotation: 0, ws, config: null, key: null };
-        sessions.set(session.id, session);
+        if (!canAddSession()) { ws.send(JSON.stringify({ type: 'rejected', reason: 'Trop d\'ecrans' })); return ws.close(4004, 'full'); }
+        session = addSession(info, {
+          requestKeyframe: () => { if (ws.readyState === 1) ws.send('{"type":"keyframe"}'); return true; },
+          kick: () => ws.close(4000, 'kicked'),
+        });
         // profil video adapte a la liaison (Bluetooth = petit debit)
         ws.send(JSON.stringify({ type: 'accepted', id: session.id, transport, profile: PROFILES[transport] }));
-        sendViewers({ type: 'add', session: publicInfo(session) });
         return;
       }
       if (!isBin) {
@@ -170,22 +209,17 @@ async function createHub(opts = {}) {
           if (m.type === 'resize') { session.width = Number(m.width) || session.width; session.height = Number(m.height) || session.height; }
           else if (m.type === 'rotation') session.rotation = [0, 90, 180, 270].includes(m.degrees) ? m.degrees : 0;
           else return;
-          sendViewers({ type: 'update', session: publicInfo(session) });
+          updateSession(session);
         } catch { /* ignore */ }
         return;
       }
       const buf = Buffer.isBuffer(data) ? data : Buffer.concat(data);
       if (buf.length < 2) return;
-      const flags = buf[0];
-      const payload = buf.subarray(1);
-      if (flags & FLAG_CONFIG) session.config = Buffer.from(payload);
-      if (flags & FLAG_KEY) session.key = Buffer.from(payload);
-      const out = pack(session.id, flags, payload);
-      for (const v of viewers) if (v.readyState === 1 && v.bufferedAmount < 4 * 1024 * 1024) v.send(out, { binary: true });
+      pushFrame(session, buf[0], buf.subarray(1));
     });
     ws.on('close', () => {
       clearTimeout(helloTimer);
-      if (session) { sessions.delete(session.id); sendViewers({ type: 'remove', id: session.id }); }
+      if (session) removeSession(session);
     });
   }
 
@@ -199,11 +233,14 @@ async function createHub(opts = {}) {
       for (const h of ['127.0.0.1', 'localhost']) allowedHosts.add(`${h}:${vp}`);
       this.dashboardUrl = `http://127.0.0.1:${vp}/`; this.port = p;
       usb?.start();
+      const want = opts.airplay?.enabled ?? loadSettings().airplay;
+      if (want) await airplay.setEnabled(true);
       return { port: p, dashboardPort: vp };
     },
-    usb,
+    usb, airplay,
     close: () => new Promise((resolve) => {
       usb?.stop();
+      airplay.close();
       for (const c of [...wssIngest.clients, ...wssView.clients]) c.terminate();
       ingestServer.close(); viewServer.close(() => resolve());
       ingestServer.closeAllConnections?.(); viewServer.closeAllConnections?.();
@@ -222,5 +259,7 @@ if (require.main === module) {
     console.log(`PIN : ${hub.pin}   Empreinte TLS : ${hub.fingerprint}`);
     for (const l of links()) console.log(`  Adresse pour les telephones : ${l.ip}:${port}  (${l.transport}, ${l.iface})`);
     console.log(hub.usb?.available ? `  USB (ADB) : ${hub.usb.adbPath}` : '  USB (ADB) : adb introuvable');
+    const a = hub.airplay.status();
+    console.log(a.available ? `  AirPlay : UxPlay ${a.version}${a.enabled ? ` actif, PIN ${a.pin}` : ' (desactive, bouton dans le dashboard)'}` : `  AirPlay : ${a.error}`);
   });
 }
