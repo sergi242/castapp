@@ -173,6 +173,8 @@ function createAirPlay(hub, opts = {}) {
   const idleMs = opts.idleMs ?? 10 * 60_000; // filet de securite : l'iPhone n'envoie rien si l'ecran ne bouge pas
   const pollMs = opts.pollMs ?? 3000;
   const doSpawn = opts.spawn !== false;
+  // son de l'iPhone joue par UxPlay sur la sortie audio du PC (CASTAPP_AIRPLAY_AUDIO=0 pour le couper)
+  const audio = opts.audio ?? process.env.CASTAPP_AIRPLAY_AUDIO !== '0';
   const pin = opts.pin || String(crypto.randomInt(1, 10000)).padStart(4, '0');
   const bin = doSpawn ? (opts.bin !== undefined ? opts.bin : findUxPlay()) : null;
   const binArgs = opts.binArgs || [];
@@ -298,7 +300,8 @@ function createAirPlay(hub, opts = {}) {
     fs.mkdirSync(keyDir, { recursive: true });
     const mac = `02:ca:57:00:00:${slot.k.toString(16).padStart(2, '0')}`;
     const args = ['-n', slot.name, '-nh', '-m', mac, '-p', String(tcpPorts(slot)[0]),
-      '-pin', pin, '-reg', path.join(keyDir, `register-${slot.k}.txt`), '-key', path.join(keyDir, `key-${slot.k}.pem`), '-a',
+      '-pin', pin, '-reg', path.join(keyDir, `register-${slot.k}.txt`), '-key', path.join(keyDir, `key-${slot.k}.pem`),
+      ...(audio ? [] : ['-a']),
       '-vrtp', `config-interval=-1 ! udpsink host=127.0.0.1 port=${slot.port}`];
     const p = spawn(bin, [...binArgs, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: gstEnv(bin, dataDir) });
     slot.proc = p;

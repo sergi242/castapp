@@ -21,7 +21,7 @@ const objdump = path.join(bin, 'objdump.exe');
 const PLUGINS = [
   'coreelements', 'app', 'videoparsersbad', 'rtp', 'udp', 'typefindfunctions', 'playback', 'autodetect',
   'd3d11', 'd3d12', 'videoconvertscale', 'videofilter', 'jpeg', 'libav', 'audioconvert', 'audioresample',
-  'audioparsers', 'volume', 'wasapi', 'wasapi2', 'directsound', 'isomp4',
+  'audioparsers', 'volume', 'level', 'wasapi', 'wasapi2', 'directsound', 'isomp4',
 ];
 
 for (const p of [path.join(bin, 'uxplay.exe'), objdump]) if (!fs.existsSync(p)) { console.error(`introuvable : ${p} (installe MSYS2 + UxPlay : scripts\\setup-windows.ps1 -AirPlay)`); process.exit(1); }
