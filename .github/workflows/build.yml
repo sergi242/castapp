@@ -73,7 +73,32 @@ jobs:
         working-directory: ios
         run: |
           KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
-          printf '%s\n' "$ASC_KEY_P8" > "$KEY"
+          # Normalise la cle collee dans le secret : CRLF, espaces, guillemets, BEGIN/END absents, ou .p8 encode en base64.
+          # N'affiche que des infos de forme, jamais la cle.
+          python3 - "$KEY" <<'PY'
+          import os, sys, re, base64
+          raw = os.environ["ASC_KEY_P8"].replace("\r", "").strip().strip('"').strip("'").replace("\\n", "\n")
+          body = re.sub(r"-----(BEGIN|END)[A-Z ]*-----", "", raw)
+          b64 = re.sub(r"[^A-Za-z0-9+/=]", "", body)
+          try:
+              der = base64.b64decode(b64 + "=" * (-len(b64) % 4))
+          except Exception:
+              der = b""
+          if der[:1] != b"\x30":  # pas du DER : peut-etre le fichier .p8 entier encode en base64
+              try:
+                  inner = base64.b64decode(b64 + "=" * (-len(b64) % 4)).decode()
+                  b64 = re.sub(r"[^A-Za-z0-9+/=]", "", re.sub(r"-----(BEGIN|END)[A-Z ]*-----", "", inner))
+                  der = base64.b64decode(b64)
+              except Exception:
+                  der = b""
+          seq = der[:1] == b"\x30"
+          print("cle: %d car., BEGIN=%s, END=%s, DER=%d octets, sequence=%s" % (len(raw), "BEGIN" in raw, "END" in raw, len(der), seq))
+          if not seq or len(der) < 100:
+              sys.exit("ASC_KEY_P8 ne ressemble pas a une cle .p8 : colle TOUT le contenu du fichier AuthKey_XXXX.p8 (BEGIN PRIVATE KEY ... END PRIVATE KEY).")
+          b = base64.b64encode(der).decode()
+          pem = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(b[i:i+64] for i in range(0, len(b), 64)) + "\n-----END PRIVATE KEY-----\n"
+          open(sys.argv[1], "w").write(pem)
+          PY
           AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
           xcodebuild -project CastApp.xcodeproj -scheme CastApp -sdk iphoneos -configuration Release \
             -archivePath "$RUNNER_TEMP/CastApp.xcarchive" "${AUTH[@]}" \
