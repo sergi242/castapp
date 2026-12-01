@@ -37,9 +37,35 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      # UxPlay (recepteur AirPlay, "iPhone sans app") compile avec MSYS2 puis embarque dans l'installeur
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-libplist
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-gst-libav
+      - name: Build UxPlay
+        shell: msys2 {0}
+        run: |
+          git clone https://github.com/FDH2/UxPlay uxplay-src
+          git -C uxplay-src checkout dcbeb072d537521037d9a3f99e9ce00cf0a93b71
+          cmake -S uxplay-src -B uxplay-src/build -G Ninja
+          ninja -C uxplay-src/build
+          cp uxplay-src/build/uxplay.exe /ucrt64/bin/
+          echo "UCRT64_WIN=$(cygpath -w /ucrt64)" >> "$GITHUB_ENV"
       - working-directory: hub
         run: |
           npm ci
+          node tools/bundle-uxplay.js --msys "$env:UCRT64_WIN" --uxplay-src ..\uxplay-src
           npx electron-builder --win --x64 --publish never
       - uses: actions/upload-artifact@v4
         with:

@@ -80,7 +80,11 @@ Pour un iPhone/iPad **sans rien installer dessus** : la *Recopie de l'écran* na
 3. L'iPhone demande un **code AirPlay** : c'est le code à 4 chiffres affiché dans cet onglet (nouveau à chaque lancement de CastApp ; un iPhone déjà appairé peut ne plus le redemander).
 4. Sur le PC, **« Autoriser »**. La tuile apparaît, marquée *AirPlay*. *Déconnecter* coupe l'iPhone (le récepteur redémarre, prêt pour un autre).
 
-**Installer UxPlay sur le PC (une fois)** — il faut **UxPlay 1.73 ou plus** (option `-vrtp`). Il n'existe pas d'exécutable Windows officiel : on le compile avec MSYS2 (procédure du README d'UxPlay, ~15 min). Automatique :
+**UxPlay est inclus dans l'installeur Windows** (`resources\uxplay\` : UxPlay 1.74 + les plugins GStreamer nécessaires et leurs DLL, ~180 Mo une fois installé ; installeur complet ~170 Mo). Il n'y a rien à installer en plus : au 1er clic sur « Recopie AirPlay », Windows demande d'autoriser `uxplay.exe` dans le pare-feu ; coche **réseaux privés**. Licences et sources : `resources\uxplay\licenses\` (UxPlay est sous GPL-3, GStreamer sous LGPL).
+
+La CI compile UxPlay (MSYS2, commit fixé) puis lance `node tools/bundle-uxplay.js`. Ce script copie `uxplay.exe`, les plugins utiles et toutes leurs dépendances (calculées avec `objdump`) dans `hub/build/uxplay`, qu'electron-builder embarque. CastApp lance ce UxPlay avec son propre environnement GStreamer, sans dépendre de MSYS2 : c'est vérifié avec un PATH réduit au système.
+
+**Développement / ancienne installation : UxPlay via MSYS2.** Il faut **UxPlay 1.73 ou plus** (option `-vrtp`), et il n'existe pas d'exécutable Windows officiel : on le compile avec MSYS2 (procédure du README d'UxPlay, ~15 min). Automatique :
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1 -AirPlay
 ```
@@ -95,7 +99,7 @@ git clone https://github.com/FDH2/UxPlay && cd UxPlay && mkdir build && cd build
 cmake .. -G Ninja && ninja && cmake --install . --prefix $HOME/../../ucrt64   # -> C:\msys64\ucrt64\bin\uxplay.exe
 ```
 - **Découverte (Bonjour/mDNS)** : UxPlay 1.74 contient son propre mDNS (expérimental), rien d'autre à installer. Avec une version plus ancienne (ou `cmake -DUSE_DNS_SD=1`), installe d'abord le **Bonjour SDK for Windows** (`C:\Program Files\Bonjour SDK`) et le service Bonjour (fourni avec iTunes / Appareils Apple).
-- CastApp cherche `uxplay.exe` dans : variable `CASTAPP_UXPLAY`, `resources\uxplay\` à côté de l'app, `C:\msys64\ucrt64\bin`, `C:\msys64\mingw64\bin`, puis le `PATH`. Sinon le bouton reste grisé (« UxPlay introuvable » / « trop ancien »).
+- CastApp cherche `uxplay.exe` dans : variable `CASTAPP_UXPLAY`, `resources\uxplay\` (installeur), `hub\build\uxplay\` (dev, après `npm run bundle:uxplay`), `C:\msys64\ucrt64\bin`, `C:\msys64\mingw64\bin`, puis le `PATH`. Sinon le bouton reste grisé (« UxPlay introuvable » / « trop ancien »).
 - **Pare-feu** : autorise `uxplay.exe` sur les réseaux **privés** (fenêtre au 1er lancement, ou en PowerShell administrateur) :
   ```powershell
   New-NetFirewallRule -DisplayName "UxPlay (CastApp)" -Direction Inbound -Program "C:\msys64\ucrt64\bin\uxplay.exe" -Action Allow -Profile Private -Protocol Any
@@ -106,7 +110,7 @@ cmake .. -G Ninja && ninja && cmake --install . --prefix $HOME/../../ucrt64   # 
 
 **Limites (honnêtes)**
 - **Pas encore testé avec un vrai iPhone.** Vérifié sur un PC Windows 11 avec UxPlay 1.74 compilé par MSYS2 : les 4 instances démarrent avec ces options (pipeline `-vrtp` accepté), écoutent sur leurs ports et sont toutes annoncées en mDNS (`_airplay._tcp`, CastApp-1 à 4) sur Ethernet et Wi-Fi. Le chemin RTP → tuile est testé à part (voir *Tests*).
-- **Pas inclus dans l'installeur** : UxPlay + GStreamer (plusieurs centaines de Mo) s'installent à part comme ci-dessus. (Piste : copier `uxplay.exe` + DLL/plugins GStreamer dans `resources\uxplay\` via `extraResources` d'electron-builder — non fait.)
+- L'installeur grossit à cause d'UxPlay : GStreamer exige le plugin `libav`, donc ffmpeg et ses codecs (x265, aom, svt-av1…), même s'ils ne servent pas ici.
 - **Wi-Fi uniquement** (AirPlay = découverte mDNS sur le réseau local), pas d'USB ni de Bluetooth.
 - **Pas de son** (`-a`), latence plus élevée que l'app, 30 i/s max.
 - Code AirPlay à **4 chiffres** (contre 6 pour l'app) ; un iPhone déjà appairé peut se reconnecter sans code : la **confirmation « Autoriser »** sur le PC reste demandée à chaque connexion.

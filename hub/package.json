@@ -11,7 +11,8 @@
     "test:pc": "node tools/pc-share-test.js",
     "test:airplay": "node tools/airplay-test.js",
     "app": "electron .",
-    "dist": "electron-builder --win --x64"
+    "dist": "electron-builder --win --x64",
+    "bundle:uxplay": "node tools/bundle-uxplay.js"
   },
   "license": "MIT",
   "dependencies": {
@@ -55,6 +56,15 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
-    }
+    },
+    "extraResources": [
+      {
+        "from": "build/uxplay",
+        "to": "uxplay",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ]
   }
 }

@@ -99,7 +99,8 @@ class H264Depacketizer {
 function findUxPlay() {
   const exe = process.platform === 'win32' ? 'uxplay.exe' : 'uxplay';
   const cands = [process.env.CASTAPP_UXPLAY,
-    process.resourcesPath && path.join(process.resourcesPath, 'uxplay', exe),
+    process.resourcesPath && path.join(process.resourcesPath, 'uxplay', exe), // embarque dans l'installeur
+    path.join(__dirname, '..', 'build', 'uxplay', exe), // dev : apres "node tools/bundle-uxplay.js"
     process.platform === 'win32' && 'C:\\msys64\\ucrt64\\bin\\uxplay.exe',
     process.platform === 'win32' && 'C:\\msys64\\mingw64\\bin\\uxplay.exe'].filter(Boolean);
   for (const c of cands) if (fs.existsSync(c)) return c;
@@ -108,8 +109,27 @@ function findUxPlay() {
   return first || null;
 }
 
+/**
+ * UxPlay embarque (dossier avec lib/gstreamer-1.0 a cote de l'exe) : GStreamer ne doit charger QUE ses plugins,
+ * avec ses DLL (meme dossier), sans processus gst-plugin-scanner separe. Sinon (MSYS2) : environnement inchange.
+ */
+function gstEnv(bin, dataDir) {
+  const dir = bin ? path.dirname(bin) : '';
+  const plugins = path.join(dir, 'lib', 'gstreamer-1.0');
+  if (!dir || !fs.existsSync(plugins)) return process.env;
+  return {
+    ...process.env,
+    PATH: `${dir}${path.delimiter}${process.env.PATH || ''}`,
+    GST_PLUGIN_SYSTEM_PATH_1_0: plugins,
+    GST_PLUGIN_PATH_1_0: plugins,
+    GST_PLUGIN_SCANNER_1_0: '',
+    GST_REGISTRY_FORK: 'no',
+    ...(dataDir ? { GST_REGISTRY_1_0: path.join(dataDir, 'airplay', 'gst-registry.bin') } : {}),
+  };
+}
+
 function uxplayVersion(bin, pre = []) {
-  const r = spawnSync(bin, [...pre, '-v'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+  const r = spawnSync(bin, [...pre, '-v'], { encoding: 'utf8', timeout: 5000, windowsHide: true, env: gstEnv(bin) });
   const m = /UxPlay version ([\d.]+)/i.exec(`${r.stdout || ''}${r.stderr || ''}`);
   return m ? m[1] : null;
 }
@@ -261,7 +281,7 @@ function createAirPlay(hub, opts = {}) {
     const args = ['-n', slot.name, '-nh', '-m', mac, '-p', String(tcpPorts(slot)[0]),
       '-pin', pin, '-reg', path.join(keyDir, `register-${slot.k}.txt`), '-key', path.join(keyDir, `key-${slot.k}.pem`), '-a',
       '-vrtp', `config-interval=-1 ! udpsink host=127.0.0.1 port=${slot.port}`];
-    const p = spawn(bin, [...binArgs, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const p = spawn(bin, [...binArgs, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: gstEnv(bin, dataDir) });
     slot.proc = p;
     let buf = '';
     const onData = (d) => {
@@ -343,4 +363,4 @@ function createAirPlay(hub, opts = {}) {
   };
 }
 
-module.exports = { createAirPlay, H264Depacketizer, findUxPlay };
+module.exports = { createAirPlay, H264Depacketizer, findUxPlay, gstEnv };
