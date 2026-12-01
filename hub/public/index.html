@@ -15,19 +15,58 @@
   <button id="infoBtn" type="button">Connecter un appareil</button>
 </header>
 <main id="grid"></main>
-<section id="empty">
-  <p>Aucun écran connecté.</p>
-  <p class="hint">Clique sur « Connecter un appareil », puis scanne le QR code avec l'app CastApp sur Android.</p>
-</section>
+<section id="empty" class="hidden"></section>
 <dialog id="info">
   <h2>Connecter un appareil</h2>
-  <div class="row">
-    <img id="qr" alt="QR" width="180" height="180">
-    <div>
-      <p>Scanne ce QR avec l'app CastApp.</p>
+  <div class="row top">
+    <div class="qrcol">
+      <img id="qr" alt="QR" width="180" height="180">
       <p>PIN : <strong id="pin" class="pin">------</strong></p>
-      <p>Adresse : <code id="addr">...</code></p>
-      <p class="hint">🔒 Flux chiffré (TLS), certificat vérifié via le QR.<br>Même Wi-Fi requis.</p>
+      <details class="manual">
+        <summary>Saisie manuelle</summary>
+        <p class="hint">Dans l'app : « Le scan ne marche pas ? » puis recopie :</p>
+        <p class="hint">Adresse du PC<br><span id="mIp" class="mono">…</span></p>
+        <p class="hint">Code de sécurité<br><span id="mCode" class="mono code">…</span></p>
+        <p class="hint">PIN : ci-dessus</p>
+      </details>
+    </div>
+    <div class="panes">
+      <nav class="tabs" role="tablist">
+        <button type="button" role="tab" data-tab="wifi" aria-selected="true">Wi-Fi</button>
+        <button type="button" role="tab" data-tab="usb" aria-selected="false">USB</button>
+        <button type="button" role="tab" data-tab="bt" aria-selected="false">Bluetooth</button>
+      </nav>
+
+      <section data-pane="wifi">
+        <p>Téléphone et PC sur le <strong>même Wi-Fi</strong> : scanne le QR avec l'appareil photo.</p>
+        <p>Adresses : <span id="addr" class="addrs">…</span></p>
+      </section>
+
+      <section data-pane="usb" hidden>
+        <h3>Câble + débogage USB <span class="tag">Android · automatique · meilleure qualité</span></h3>
+        <p class="hint">Options pour les développeurs → <em>Débogage USB</em>, branche le câble et accepte « Autoriser le débogage USB » sur le téléphone.</p>
+        <ul id="usbList" class="devs"></ul>
+        <h3>Partage de connexion USB <span class="tag">sans mode développeur · Android et iPhone</span></h3>
+        <ol class="hint">
+          <li>Branche le câble.</li>
+          <li>Android : Paramètres → Point d'accès et partage → <em>Partage de connexion USB</em>.<br>iPhone : Partage de connexion → activé (iTunes/Apple Devices requis sur le PC).</li>
+          <li>Quand la liaison est détectée ci-dessous, scanne le QR.</li>
+        </ol>
+        <p id="usbLink" class="link off">Liaison USB : non détectée</p>
+      </section>
+
+      <section data-pane="bt" hidden>
+        <p class="hint">Débit Bluetooth limité (~1 Mbit/s) : image réduite à 720 px et 15 i/s.</p>
+        <ol class="hint">
+          <li>Associe le téléphone au PC en Bluetooth (une seule fois).</li>
+          <li>Téléphone : Point d'accès et partage → <em>Partage de connexion Bluetooth</em>.</li>
+          <li>PC : Paramètres → Bluetooth → Plus d'options Bluetooth / Panneau de configuration → <em>Périphériques et imprimantes</em> → clic droit sur le téléphone → <em>Se connecter via → Point d'accès</em>.</li>
+          <li>Quand la liaison est détectée ci-dessous, scanne le QR.</li>
+        </ol>
+        <p id="btLink" class="link off">Liaison Bluetooth : non détectée</p>
+      </section>
+
+      <p class="hint">🔒 Toujours chiffré (TLS, certificat vérifié via le QR) + PIN + confirmation sur ce PC.</p>
     </div>
   </div>
   <form method="dialog"><button>Fermer</button></form>

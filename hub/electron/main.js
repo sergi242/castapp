@@ -8,6 +8,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 app.setAppUserModelId('app.castapp.desktop');
 
 let win, hub;
+const LINK_NAMES = { wifi: 'Wi-Fi / réseau local', usb: 'USB', bluetooth: 'Bluetooth' };
 
 // Chaque nouvel appareil doit etre accepte a la main sur l'ordinateur (en plus du PIN).
 async function approve(info) {
@@ -15,13 +16,13 @@ async function approve(info) {
     type: 'question', buttons: ['Autoriser', 'Refuser'], defaultId: 1, cancelId: 1,
     title: 'Nouvel appareil',
     message: `Autoriser « ${info.name} » (${info.platform}) à partager son écran ?`,
-    detail: `Adresse : ${info.ip}`,
+    detail: `Liaison : ${LINK_NAMES[info.transport] || info.transport}\nAdresse : ${info.ip}`,
   });
   return r.response === 0;
 }
 
 app.whenReady().then(async () => {
-  hub = await createHub({ port: Number(process.env.CASTAPP_PORT) || 8765, dashboardPort: 0, dataDir: app.getPath('userData'), approve });
+  hub = await createHub({ port: Number(process.env.CASTAPP_PORT) || 8765, dashboardPort: 0, dataDir: app.getPath('userData'), approve, usb: true });
   await hub.listen();
   win = new BrowserWindow({ width: 1280, height: 800, title: 'CastApp', autoHideMenuBar: true, webPreferences: { contextIsolation: true, sandbox: true } });
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });

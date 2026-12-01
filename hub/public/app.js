@@ -3,6 +3,32 @@
 const FLAG_CONFIG = 1, FLAG_KEY = 2;
 const grid = document.getElementById('grid');
 const tiles = new Map(); // id -> tile
+const LINK_NAMES = { wifi: 'Wi-Fi', usb: 'USB', bluetooth: 'Bluetooth' };
+const MAX_SCREENS = 16;
+let focusId = null; // telephone agrandi (null = grille)
+
+// tuile "+ Ajouter un ecran" : toujours en dernier dans la grille
+const addTile = document.createElement('button');
+addTile.type = 'button';
+addTile.className = 'add-tile';
+addTile.innerHTML = '<span class="plus">+</span><span>Ajouter un écran</span><small>Wi-Fi, USB ou Bluetooth</small>';
+addTile.onclick = () => document.getElementById('infoBtn').click();
+grid.appendChild(addTile);
+
+function toggleFullscreen(el) {
+  if (document.fullscreenElement === el) document.exitFullscreen(); else el.requestFullscreen?.();
+}
+
+function setFocus(id) {
+  focusId = id;
+  for (const t of tiles.values()) {
+    t.el.classList.toggle('focused', t.id === id);
+    t.el.querySelector('[data-act="focus"]').textContent = t.id === id ? 'Réduire' : 'Agrandir';
+  }
+  layout();
+}
+
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && focusId !== null && !document.fullscreenElement) setFocus(null); });
 let ws;
 
 function codecFromConfig(buf) {
@@ -24,21 +50,41 @@ function concat(a, b) { const o = new Uint8Array(a.length + b.length); o.set(a, 
 function makeTile(info) {
   const el = document.createElement('div');
   el.className = 'tile';
-  el.innerHTML = '<canvas width="2" height="2"></canvas><div class="wait">Connexion…</div><div class="label"></div><button class="kick" type="button">Déconnecter</button>';
+  el.innerHTML = '<canvas width="2" height="2"></canvas><div class="wait">Connexion…</div><div class="label"></div>'
+    + '<div class="tools">'
+    + '<button type="button" data-act="focus" title="Agrandir dans la fenêtre (clic sur l\'écran)">Agrandir</button>'
+    + '<button type="button" data-act="full" title="Plein écran (double-clic)">Plein écran</button>'
+    + '<button type="button" data-act="kick" class="danger" title="Déconnecter ce téléphone">Déconnecter</button>'
+    + '</div>';
   const canvas = el.querySelector('canvas');
   const ctx = canvas.getContext('2d');
   const t = { id: info.id, el, canvas, ctx, decoder: null, codec: null, config: null, gotKey: false, ts: 0, frames: 0 };
+  let clickTimer = null;
   el.addEventListener('click', (e) => {
-    if (e.target.classList.contains('kick')) { ws.send(JSON.stringify({ type: 'kick', id: t.id })); return; }
-    if (document.fullscreenElement === el) document.exitFullscreen(); else el.requestFullscreen?.();
+    const act = e.target.dataset?.act;
+    if (act === 'kick') { ws.send(JSON.stringify({ type: 'kick', id: t.id })); return; }
+    if (act === 'full') { toggleFullscreen(el); return; }
+    if (act === 'focus') { setFocus(focusId === t.id ? null : t.id); return; }
+    // clic simple = agrandir / reduire ; double-clic = plein ecran
+    clearTimeout(clickTimer);
+    clickTimer = setTimeout(() => setFocus(focusId === t.id ? null : t.id), 220);
   });
-  grid.appendChild(el);
+  el.addEventListener('dblclick', (e) => { if (e.target.dataset?.act) return; clearTimeout(clickTimer); toggleFullscreen(el); });
+  grid.insertBefore(el, addTile);
   updateTile(t, info);
   return t;
 }
 
 function updateTile(t, info) {
-  t.el.querySelector('.label').textContent = `${info.platform === 'ios' ? '' : info.platform === 'android' ? '' : ''}${info.name}`;
+  const label = t.el.querySelector('.label');
+  label.textContent = info.name;
+  if (info.transport) {
+    const via = document.createElement('span');
+    via.className = 'via';
+    via.textContent = `· ${LINK_NAMES[info.transport] || info.transport}`;
+    label.appendChild(via);
+  }
+  t.el.dataset.transport = info.transport || '';
   t.el.dataset.name = info.name;
   t.rotation = info.rotation || 0;
   t.el.dataset.platform = info.platform;
@@ -95,10 +141,33 @@ function onFrame(t, flags, data) {
 
 function layout() {
   const n = tiles.size;
-  document.getElementById('empty').classList.toggle('hidden', n > 0);
-  document.getElementById('count').textContent = `${n} écran${n > 1 ? 's' : ''}`;
-  const cols = Math.ceil(Math.sqrt(n || 1));
-  const rows = Math.ceil((n || 1) / cols);
+  if (focusId !== null && !tiles.has(focusId)) focusId = null;
+  document.getElementById('count').textContent = `${n}/${MAX_SCREENS} écran${n > 1 ? 's' : ''}`;
+  const canAdd = n < MAX_SCREENS;
+  grid.classList.toggle('focus-mode', focusId !== null);
+
+  if (focusId !== null) {
+    // mode agrandi : le telephone choisi a gauche, les autres en colonne a droite
+    const others = [...tiles.values()].filter((t) => t.id !== focusId);
+    const rows = Math.max(1, others.length);
+    addTile.hidden = true;
+    grid.style.gridTemplateColumns = others.length ? 'minmax(0, 1fr) minmax(140px, 20%)' : 'minmax(0, 1fr)';
+    grid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+    for (const t of tiles.values()) {
+      const f = t.id === focusId;
+      t.el.style.gridColumn = f ? '1' : '2';
+      t.el.style.gridRow = f ? `1 / span ${rows}` : 'auto';
+    }
+    return;
+  }
+
+  // grille : telephones (portrait) + tuile d'ajout
+  for (const t of tiles.values()) { t.el.style.gridColumn = ''; t.el.style.gridRow = ''; }
+  addTile.hidden = !canAdd;
+  addTile.classList.toggle('alone', n === 0);
+  const cells = n + (canAdd ? 1 : 0) || 1;
+  const cols = Math.ceil(Math.sqrt(cells));
+  const rows = Math.ceil(cells / cols);
   grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
   grid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
 }
@@ -131,16 +200,76 @@ function connect() {
 
 // --- dialogue "connecter un appareil"
 const dlg = document.getElementById('info');
-document.getElementById('infoBtn').onclick = async () => {
-  const i = await (await fetch('/api/info')).json();
-  document.getElementById('qr').src = i.qr;
-  document.getElementById('pin').textContent = i.pin;
-  document.getElementById('addr').textContent = i.ips.map((ip) => `${ip}:${i.port}`).join('  ') || 'localhost:' + i.port;
-  dlg.showModal();
-};
+const $ = (id) => document.getElementById(id);
+let lastQr = '', refreshTimer = null;
 
-if (!('VideoDecoder' in window)) document.getElementById('empty').innerHTML = '<p>Ce navigateur ne supporte pas WebCodecs. Utilise Chrome/Edge/Chromium récent.</p>';
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  for (const k of kids) e.append(k);
+  return e;
+}
+
+function showLink(id, name, list) {
+  const p = $(id);
+  p.className = 'link ' + (list.length ? 'on' : 'off');
+  p.textContent = list.length ? `Liaison ${name} détectée : ${list.map((l) => l.ip).join(', ')}` : `Liaison ${name} : non détectée`;
+}
+
+function renderUsb(usb) {
+  const ul = $('usbList');
+  ul.replaceChildren();
+  if (!usb.available) { ul.append(el('li', {}, el('span', { textContent: 'adb introuvable : installe Android SDK Platform-Tools (ou définis CASTAPP_ADB).' }))); return; }
+  if (!usb.devices.length) { ul.append(el('li', {}, el('span', { textContent: 'Aucun téléphone branché avec le débogage USB.' }))); return; }
+  for (const d of usb.devices) {
+    const state = d.state === 'device' ? (d.reversed ? 'tunnel USB prêt' : 'préparation…')
+      : d.state === 'unauthorized' ? 'accepte « Autoriser le débogage USB » sur le téléphone' : d.state;
+    const btn = el('button', { type: 'button', textContent: 'Lancer CastApp', disabled: !(d.state === 'device' && d.reversed) });
+    const msg = el('small');
+    btn.onclick = async () => {
+      btn.disabled = true; msg.textContent = 'ouverture…';
+      const r = await (await fetch(`/api/usb/launch?serial=${encodeURIComponent(d.serial)}`, { method: 'POST' })).json().catch(() => ({ ok: false }));
+      msg.textContent = r.ok ? 'ouvert : appuie sur « Démarrer le partage »' : (r.error || 'échec');
+      btn.disabled = false;
+    };
+    ul.append(el('li', {}, el('span', {}, d.model, ' ', el('small', { textContent: state })), msg, btn));
+  }
+}
+
+async function refreshInfo() {
+  const i = await (await fetch('/api/info')).json();
+  if (i.qrText !== lastQr) { $('qr').src = i.qr; lastQr = i.qrText; }
+  $('pin').textContent = i.pin;
+  $('mIp').textContent = i.links.map((l) => `${l.ip} (${LINK_NAMES[l.transport]})`).join(', ') || 'aucune';
+  $('mCode').textContent = i.fingerprint.match(/.{4}/g).join(' ');
+  const addr = $('addr');
+  addr.replaceChildren(...(i.links.length ? i.links : [{ ip: 'localhost', transport: 'wifi' }])
+    .map((l) => el('code', { textContent: `${l.ip}:${i.port} (${LINK_NAMES[l.transport]})` })));
+  showLink('usbLink', 'USB', i.links.filter((l) => l.transport === 'usb'));
+  showLink('btLink', 'Bluetooth', i.links.filter((l) => l.transport === 'bluetooth'));
+  renderUsb(i.usb);
+}
+
+for (const b of document.querySelectorAll('.tabs button')) {
+  b.onclick = () => {
+    for (const o of document.querySelectorAll('.tabs button')) o.setAttribute('aria-selected', String(o === b));
+    for (const s of document.querySelectorAll('[data-pane]')) s.hidden = s.dataset.pane !== b.dataset.tab;
+  };
+}
+
+$('infoBtn').onclick = async () => {
+  await refreshInfo();
+  dlg.showModal();
+  clearInterval(refreshTimer);
+  refreshTimer = setInterval(() => refreshInfo().catch(() => {}), 2000);
+};
+dlg.addEventListener('close', () => clearInterval(refreshTimer));
+
+if (!('VideoDecoder' in window)) {
+  const e = document.getElementById('empty');
+  e.innerHTML = '<p>Ce navigateur ne supporte pas WebCodecs. Utilise Chrome/Edge/Chromium récent.</p>';
+  e.classList.remove('hidden');
+}
 // expose pour les tests
-window.__castapp = { tiles };
+window.__castapp = { tiles, setFocus, get focusId() { return focusId; } };
 layout();
 connect();

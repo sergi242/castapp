@@ -9,6 +9,8 @@ const { WebSocketServer } = require('ws');
 const QRCode = require('qrcode');
 const { FLAG_CONFIG, FLAG_KEY } = require('./protocol');
 const { loadOrCreateCert } = require('./cert');
+const { PROFILES, links, transportForLocalAddress } = require('./links');
+const { createUsbManager } = require('./adb');
 
 const PUBLIC = path.join(__dirname, '..', 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
@@ -17,22 +19,8 @@ const MAX_FAILS_PER_IP = 5;
 const LOCK_MS = 60_000;
 const MAX_FAILS_GLOBAL = 15;
 
-// Adresses LAN candidates : plages privees, hors adaptateurs virtuels (Hyper-V, WSL, VPN, Docker...)
-function lanAddresses() {
-  const bad = /(vethernet|wsl|hyper-v|vmware|virtualbox|vbox|docker|veth|br-|tailscale|zerotier|loopback|tun|tap|utun)/i;
-  const out = [];
-  for (const [name, list] of Object.entries(os.networkInterfaces())) {
-    if (bad.test(name)) continue;
-    for (const i of list || []) {
-      if (i.family !== 'IPv4' || i.internal) continue;
-      const a = i.address.split('.').map(Number);
-      const priv = a[0] === 10 || (a[0] === 192 && a[1] === 168) || (a[0] === 172 && a[1] >= 16 && a[1] <= 31);
-      if (priv) out.push(i.address);
-    }
-  }
-  out.sort((x, y) => (y.startsWith('192.168.') ? 1 : 0) - (x.startsWith('192.168.') ? 1 : 0));
-  return out;
-}
+// Adresses candidates (Wi-Fi/LAN, partage de connexion USB, PAN Bluetooth), hors adaptateurs virtuels
+const lanAddresses = () => links().map((l) => l.ip);
 
 async function createHub(opts = {}) {
   const port = opts.port ?? 8765;           // TLS, ecoute sur le reseau : telephones (/ingest)
@@ -47,7 +35,12 @@ async function createHub(opts = {}) {
   const fails = new Map(); // ip -> {n, until}
   let globalFails = 0, globalUntil = 0;
 
-  const publicInfo = (s) => ({ id: s.id, name: s.name, platform: s.platform, width: s.width, height: s.height, rotation: s.rotation || 0 });
+  // t = liaison de chaque adresse (w = Wi-Fi/LAN, u = USB, b = Bluetooth) : le telephone n'essaie que celle choisie
+  const LINK_CODE = { wifi: 'w', usb: 'u', bluetooth: 'b' };
+  const pairUri = (ls) => `castapp://pair?h=${ls.map((l) => l.ip).join(',')}&t=${ls.map((l) => LINK_CODE[l.transport]).join(',')}&p=${port}&fp=${tls.fingerprint}&pin=${pin}`;
+  const usb = opts.usb ? createUsbManager({ port, pairUri }) : null;
+
+  const publicInfo = (s) => ({ id: s.id, name: s.name, platform: s.platform, transport: s.transport, width: s.width, height: s.height, rotation: s.rotation || 0 });
   const sendViewers = (msg) => { const t = JSON.stringify(msg); for (const v of viewers) if (v.readyState === 1) v.send(t); };
   const pack = (id, flags, data) => {
     const b = Buffer.allocUnsafe(5 + data.length);
@@ -71,12 +64,24 @@ async function createHub(opts = {}) {
   const viewServer = http.createServer(async (req, res) => {
     if (!allowedHosts.has(req.headers.host)) { res.writeHead(403); return res.end(); } // anti DNS-rebinding
     const url = new URL(req.url, 'http://x');
+    const json = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
     if (url.pathname === '/api/info') {
-      const ips = lanAddresses();
-      const qrText = `castapp://pair?h=${ips.join(',')}&p=${port}&fp=${tls.fingerprint}&pin=${pin}`;
+      const ls = links();
+      const ips = ls.map((l) => l.ip);
+      const qrText = pairUri(ls);
       const qr = await QRCode.toDataURL(qrText, { margin: 1, width: 240 });
-      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-      return res.end(JSON.stringify({ pin, port, ips, qr, qrText, fingerprint: tls.fingerprint, hostname: os.hostname() }));
+      return json(200, {
+        pin, port, ips, links: ls, qr, qrText, fingerprint: tls.fingerprint, hostname: os.hostname(),
+        usb: { available: !!usb?.available, devices: usb ? usb.list() : [] },
+      });
+    }
+    if (url.pathname === '/api/usb/launch') {
+      // action : POST + Origin du dashboard obligatoires (une page web tierce ne peut pas la declencher)
+      const origin = req.headers.origin || '';
+      if (req.method !== 'POST' || !allowedHosts.has(origin.replace(/^https?:\/\//, ''))) return json(403, { ok: false });
+      if (!usb?.available) return json(503, { ok: false, error: 'adb introuvable' });
+      const serial = url.searchParams.get('serial') || '';
+      return json(200, await usb.launch(serial));
     }
     const file = url.pathname === '/' ? '/index.html' : url.pathname;
     const full = path.normalize(path.join(PUBLIC, file));
@@ -90,7 +95,7 @@ async function createHub(opts = {}) {
 
   ingestServer.on('upgrade', (req, socket, head) => {
     if (new URL(req.url, 'http://x').pathname !== '/ingest') return socket.destroy();
-    wssIngest.handleUpgrade(req, socket, head, (ws) => onIngest(ws, req.socket.remoteAddress));
+    wssIngest.handleUpgrade(req, socket, head, (ws) => onIngest(ws, req.socket.remoteAddress, transportForLocalAddress(req.socket.localAddress)));
   });
   viewServer.on('upgrade', (req, socket, head) => {
     const origin = req.headers.origin;
@@ -121,7 +126,7 @@ async function createHub(opts = {}) {
     });
   }
 
-  function onIngest(ws, ip) {
+  function onIngest(ws, ip, transport) {
     let session = null, helloing = false;
     const helloTimer = setTimeout(() => { if (!session) ws.close(4001, 'hello timeout'); }, 30000);
     ws.on('error', () => {});
@@ -144,7 +149,7 @@ async function createHub(opts = {}) {
         const info = {
           name: String(h.name || 'Appareil').slice(0, 40),
           platform: ['android', 'ios'].includes(h.platform) ? h.platform : 'other',
-          width: Number(h.width) || 0, height: Number(h.height) || 0, ip,
+          width: Number(h.width) || 0, height: Number(h.height) || 0, ip, transport,
         };
         helloing = true;
         let ok = false;
@@ -154,7 +159,8 @@ async function createHub(opts = {}) {
         clearTimeout(helloTimer);
         session = { id: nextId++, ...info, rotation: 0, ws, config: null, key: null };
         sessions.set(session.id, session);
-        ws.send(JSON.stringify({ type: 'accepted', id: session.id }));
+        // profil video adapte a la liaison (Bluetooth = petit debit)
+        ws.send(JSON.stringify({ type: 'accepted', id: session.id, transport, profile: PROFILES[transport] }));
         sendViewers({ type: 'add', session: publicInfo(session) });
         return;
       }
@@ -192,9 +198,12 @@ async function createHub(opts = {}) {
       const vp = await listen(viewServer, dashboardPort, '127.0.0.1');
       for (const h of ['127.0.0.1', 'localhost']) allowedHosts.add(`${h}:${vp}`);
       this.dashboardUrl = `http://127.0.0.1:${vp}/`; this.port = p;
+      usb?.start();
       return { port: p, dashboardPort: vp };
     },
+    usb,
     close: () => new Promise((resolve) => {
+      usb?.stop();
       for (const c of [...wssIngest.clients, ...wssView.clients]) c.terminate();
       ingestServer.close(); viewServer.close(() => resolve());
       ingestServer.closeAllConnections?.(); viewServer.closeAllConnections?.();
@@ -207,10 +216,11 @@ module.exports = { createHub, lanAddresses };
 if (require.main === module) {
   const args = process.argv.slice(2);
   const get = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
-  createHub({ port: Number(get('--port')) || 8765, dashboardPort: Number(get('--dashboard-port')) || 8766, pin: get('--pin') }).then(async (hub) => {
+  createHub({ port: Number(get('--port')) || 8765, dashboardPort: Number(get('--dashboard-port')) || 8766, pin: get('--pin'), usb: !args.includes('--no-usb') }).then(async (hub) => {
     const { port, dashboardPort } = await hub.listen();
     console.log(`CastApp hub pret.  Dashboard : http://127.0.0.1:${dashboardPort}`);
     console.log(`PIN : ${hub.pin}   Empreinte TLS : ${hub.fingerprint}`);
-    for (const ip of lanAddresses()) console.log(`  Adresse pour les telephones : ${ip}:${port}`);
+    for (const l of links()) console.log(`  Adresse pour les telephones : ${l.ip}:${port}  (${l.transport}, ${l.iface})`);
+    console.log(hub.usb?.available ? `  USB (ADB) : ${hub.usb.adbPath}` : '  USB (ADB) : adb introuvable');
   });
 }

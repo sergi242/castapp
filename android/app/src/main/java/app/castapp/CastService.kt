@@ -45,12 +45,16 @@ class CastService : Service() {
     private var curW = 0
     private var curH = 0
     private var dpi = 0
+    // profil video fixe par le PC selon la liaison (USB / Wi-Fi / Bluetooth)
+    private var maxSize = 1280
+    private var bitrate = 4_000_000
+    private var fps = 30
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) { stopSelf(); return START_NOT_STICKY }
-        startInForeground() // AVANT getMediaProjection (Android 14)
+        startInForeground(intent.getStringExtra("link")) // AVANT getMediaProjection (Android 14)
         val resultCode = intent.getIntExtra("resultCode", 0)
         @Suppress("DEPRECATION") val data = intent.getParcelableExtra<Intent>("data")
         val hosts = (intent.getStringExtra("hosts") ?: "").split(",").map { it.trim() }.filter { it.isNotEmpty() }
@@ -67,11 +71,11 @@ class CastService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startInForeground() {
+    private fun startInForeground(link: String?) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel("cast", "Cast", NotificationManager.IMPORTANCE_LOW))
         val n = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "cast") else Notification.Builder(this))
-            .setContentTitle("CastApp").setContentText("Ecran partage vers l'ordinateur")
+            .setContentTitle("CastApp").setContentText(if (link != null) "Écran partagé vers l'ordinateur ($link)" else "Écran partagé vers l'ordinateur")
             .setSmallIcon(android.R.drawable.ic_menu_share).build()
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         else startForeground(1, n)
@@ -84,9 +88,9 @@ class CastService : Service() {
         return dm
     }
 
-    /** max 1280 sur le grand cote, multiples de 16 (contrainte encodeur) */
+    /** maxSize sur le grand cote, multiples de 16 (contrainte encodeur) */
     private fun encodeSize(dm: DisplayMetrics): Pair<Int, Int> {
-        val scale = minOf(1f, 1280f / maxOf(dm.widthPixels, dm.heightPixels))
+        val scale = minOf(1f, maxSize.toFloat() / maxOf(dm.widthPixels, dm.heightPixels))
         return Pair(((dm.widthPixels * scale).toInt() / 16) * 16, ((dm.heightPixels * scale).toInt() / 16) * 16)
     }
 
@@ -109,8 +113,16 @@ class CastService : Service() {
                         .put("width", w).put("height", hh).put("pin", pin).toString())
                 }
                 override fun onMessage(ws: WebSocket, text: String) {
-                    when (JSONObject(text).optString("type")) {
-                        "accepted" -> { ok = true; accepted = true; socket = ws; latch.countDown(); startCapture(ws, dm) }
+                    val msg = JSONObject(text)
+                    when (msg.optString("type")) {
+                        "accepted" -> {
+                            msg.optJSONObject("profile")?.let { p ->
+                                maxSize = p.optInt("maxSize", maxSize).coerceIn(320, 2560)
+                                bitrate = p.optInt("bitrate", bitrate).coerceIn(200_000, 20_000_000)
+                                fps = p.optInt("fps", fps).coerceIn(5, 60)
+                            }
+                            ok = true; accepted = true; socket = ws; latch.countDown(); startCapture(ws, realMetrics())
+                        }
                         "keyframe" -> requestKeyframe()
                         "rejected" -> { latch.countDown(); stopSelf() }
                     }
@@ -129,8 +141,10 @@ class CastService : Service() {
     private fun makeEncoder(w: Int, h: Int): MediaCodec {
         val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            if (Build.VERSION.SDK_INT >= 23) setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+            if (Build.VERSION.SDK_INT >= 29) setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat()) // plafonne les i/s (Bluetooth)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 500_000L) // ecran statique : evite le gel
             setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline) // pas de B-frames
@@ -149,6 +163,7 @@ class CastService : Service() {
         encoder = enc
         display = projection!!.createVirtualDisplay("castapp", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null)
         running = true
+        ws.send(JSONObject().put("type", "resize").put("width", w).put("height", h).toString())
         worker = pump(enc, ws)
     }
 

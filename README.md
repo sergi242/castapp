@@ -22,13 +22,33 @@ Trois applications :
 ## Utilisation
 
 1. **PC** : lance CastApp (Windows). Au 1er lancement, autorise le **pare-feu Windows** (réseaux privés), sinon les téléphones ne peuvent pas se connecter (port TCP 8765).
-2. Clique **« Connecter un appareil »** : un QR code s'affiche.
-3. **Téléphone** (même Wi-Fi) : scanne le QR avec l'**appareil photo** → l'app CastApp s'ouvre déjà appairée.
+2. Clique **« Connecter un appareil »** (ou la tuile **« + Ajouter un écran »**) : un QR code s'affiche, avec 3 onglets **Wi-Fi / USB / Bluetooth**.
+3. **Téléphone** (Android) : choisis la liaison **Wi-Fi**, **USB (câble)** ou **Bluetooth**, suis les étapes affichées, puis **« Scanner le QR code du PC »** dans l'app.
    - Android : « Démarrer le partage », accepte la capture.
-   - iPhone : bouton de diffusion → « CastApp » → « Démarrer la diffusion ».
-4. Sur le PC, clique « Autoriser ». L'écran apparaît. Plusieurs téléphones en même temps = plusieurs tuiles. Clic sur une tuile = plein écran.
+   - iPhone : scanne le QR avec l'appareil photo, puis bouton de diffusion → « CastApp » → « Démarrer la diffusion ».
+4. Sur le PC, clique « Autoriser » (la fenêtre indique la liaison). L'écran apparaît.
 
-Saisie manuelle possible dans les apps (adresses, empreinte, PIN affichés sur le PC) si le scan échoue.
+### Liaisons
+
+| Liaison | Préparation | Qualité |
+|---|---|---|
+| **Wi-Fi** | téléphone et PC sur le même réseau | 1280 px, 4 Mbit/s, 30 i/s |
+| **USB automatique** | Android : *Débogage USB* activé + câble ; sur le PC : onglet USB → « Lancer CastApp » (tunnel `adb reverse`, rien à scanner). `adb` est cherché dans le SDK Android ou via `CASTAPP_ADB`. | 1920 px, 8 Mbit/s, 60 i/s |
+| **USB (partage de connexion)** | câble + *Partage via USB* sur le téléphone, puis scan du QR | idem USB |
+| **Bluetooth** | téléphone associé + *Partage via Bluetooth* ; PC : Périphériques et imprimantes → clic droit sur le téléphone → *Se connecter via → Point d'accès* ; puis scan du QR | 720 px, 0,7 Mbit/s, 15 i/s |
+
+Toutes les liaisons utilisent le même canal chiffré (TLS épinglé + PIN + confirmation). Le PC choisit le débit selon la liaison par laquelle la connexion arrive.
+
+### Plusieurs écrans
+
+Jusqu'à **16 téléphones** en même temps, une tuile chacun ; la tuile **« + Ajouter un écran »** ouvre l'appairage.
+- **Clic** sur un écran (ou bouton *Agrandir*) : ce téléphone passe en grand, les autres en colonne à droite. **Clic** à nouveau, *Réduire* ou **Échap** : retour à la grille.
+- **Double-clic** (ou *Plein écran*) : plein écran.
+- *Déconnecter* : coupe ce téléphone.
+
+![mode agrandi](docs/dashboard-focus.png)
+
+Saisie manuelle possible dans l'app (« Le scan ne marche pas ? ») : adresse, code de sécurité et PIN sont affichés sur le PC sous le QR (« Saisie manuelle »).
 
 ## Obtenir les apps (compilées par GitHub Actions)
 
@@ -56,11 +76,11 @@ npm run dist                                  # fabriquer l'exe (sur Windows)
 ```bash
 cd hub && npm test      # ffmpeg + Playwright/Chromium requis
 ```
-Le test lance le hub, 3 faux téléphones (ffmpeg → H.264 → WSS épinglé) et un dashboard Chromium, puis vérifie : 3 tuiles distinctes décodées, late-join, déconnexion, PIN erroné refusé, **mauvaise empreinte refusée**, **ws:// non chiffré refusé**, **verrouillage après 5 échecs**, dashboard inaccessible avec un Host étranger.
+Le test lance le hub, 3 faux téléphones (ffmpeg → H.264 → WSS épinglé) et un dashboard Chromium, puis vérifie : 3 tuiles distinctes décodées, late-join, déconnexion, PIN erroné refusé, **mauvaise empreinte refusée**, **ws:// non chiffré refusé**, **verrouillage après 5 échecs**, dashboard inaccessible avec un Host étranger, lancement USB refusé depuis une autre page web, liaisons classées (wifi/usb/bluetooth), tuile d'ajout, **agrandir / réduire** un écran.
 
 ## Protocole
 
-`hub/src/protocol.js` : H.264 Annex-B sur WebSocket TLS (`/ingest`). QR : `castapp://pair?h=ip1,ip2&p=8765&fp=<sha256 hex>&pin=<pin>`.
+`hub/src/protocol.js` : H.264 Annex-B sur WebSocket TLS (`/ingest`). QR : `castapp://pair?h=ip1,ip2&t=w,b&p=8765&fp=<sha256 hex>&pin=<pin>` (`t` = liaison de chaque adresse : `w` Wi-Fi/LAN, `u` USB, `b` Bluetooth). Le message `accepted` du PC contient `transport` et `profile` (`maxSize`, `bitrate`, `fps`).
 
 ## État de vérification (honnête)
 
