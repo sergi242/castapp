@@ -185,7 +185,8 @@ function onFrame(t, flags, data) {
     t.config = data.slice();
     if (codec && (!same || !t.decoder || t.decoder.state !== 'configured')) {
       if (!t.decoder || t.decoder.state === 'closed') resetDecoder(t);
-      t.decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: 'prefer-software' });
+      // PC (1080p) : decodage materiel si dispo ; telephones : logiciel (latence la plus faible)
+      t.decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: t.el.dataset.platform === 'pc' ? 'no-preference' : 'prefer-software' });
       t.codec = codec; t.gotKey = false;
     }
     return;

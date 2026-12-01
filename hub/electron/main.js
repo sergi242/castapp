@@ -8,6 +8,9 @@ const { createHub } = require('../src/server');
 const { parsePairUri, connectSender } = require('../src/sender');
 const { discoverHubs } = require('../src/discovery');
 
+// Meme dossier de donnees en version installee et en developpement : meme certificat => les
+// telephones deja appaires (empreinte epinglee) continuent de se connecter sans rescanner.
+app.setPath('userData', path.join(app.getPath('appData'), 'castapp-hub'));
 if (!app.requestSingleInstanceLock()) app.quit();
 app.setAppUserModelId('app.castapp.desktop');
 

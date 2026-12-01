@@ -67,30 +67,43 @@ function avccToAnnexB(desc) {
   return new Uint8Array(out);
 }
 
-// separe SPS/PPS (types 7/8) du reste ; renvoie {config, frame}
+// separe SPS/PPS (types 7/8) du reste ; renvoie {config, frame} (copies par blocs, pas octet par octet)
 function split(buf) {
   const starts = [];
   for (let i = 0; i + 2 < buf.length; i++) if (buf[i] === 0 && buf[i + 1] === 0 && buf[i + 2] === 1) { starts.push(i + 3); i += 2; }
   const cfg = [], rest = [];
-  starts.forEach((s, k) => {
+  starts.forEach((st, k) => {
     let end = k + 1 < starts.length ? starts[k + 1] - 3 : buf.length;
-    while (end > s && buf[end - 1] === 0) end--;
-    const nal = buf.subarray(s, end), t = nal[0] & 0x1f;
-    if (t === 7 || t === 8) cfg.push(0, 0, 0, 1, ...nal); else if (t !== 9) rest.push(0, 0, 0, 1, ...nal);
+    while (end > st && buf[end - 1] === 0) end--;
+    const nal = buf.subarray(st, end), t = nal[0] & 0x1f;
+    if (t === 7 || t === 8) cfg.push(nal); else if (t !== 9) rest.push(nal);
   });
-  return { config: cfg.length ? new Uint8Array(cfg) : null, frame: rest.length ? new Uint8Array(rest) : null };
+  const join = (nals) => {
+    if (!nals.length) return null;
+    const out = new Uint8Array(nals.reduce((n, x) => n + 4 + x.length, 0));
+    let o = 0;
+    for (const x of nals) { out.set(START, o); out.set(x, o + 4); o += 4 + x.length; }
+    return out;
+  };
+  return { config: join(cfg), frame: join(rest) };
 }
+const START = new Uint8Array([0, 0, 0, 1]);
 
 async function makeEncoder(w, h) {
   try { await encoder?.flush(); encoder?.close(); } catch { /* ignore */ }
   const s = Math.min(1, profile.maxSize / Math.max(w, h));
   encW = Math.max(2, Math.round(w * s / 2) * 2); encH = Math.max(2, Math.round(h * s / 2) * 2);
-  canvas = new OffscreenCanvas(encW, encH); ctx = canvas.getContext('2d');
-  const base = { width: encW, height: encH, bitrate: profile.bitrate, framerate: profile.fps, latencyMode: 'realtime', avc: { format: 'annexb' } };
+  // reduction via canvas seulement si la capture est plus grande que le profil (sinon : zero copie)
+  const needScale = encW !== w || encH !== h;
+  canvas = needScale ? new OffscreenCanvas(encW, encH) : { width: encW, height: encH };
+  ctx = needScale ? canvas.getContext('2d') : null;
+  const base = { width: encW, height: encH, bitrate: profile.bitrate, bitrateMode: 'constant', framerate: profile.fps, latencyMode: 'realtime', avc: { format: 'annexb' } };
   let config = null;
-  for (const codec of ['avc1.42E033', 'avc1.42E028', 'avc1.42E01F']) {
-    const c = { ...base, codec };
-    if ((await VideoEncoder.isConfigSupported(c)).supported) { config = c; break; }
+  outer: for (const hardwareAcceleration of ['prefer-hardware', 'no-preference']) {
+    for (const codec of ['avc1.42E033', 'avc1.42E028', 'avc1.42E01F']) {
+      const c = { ...base, codec, hardwareAcceleration };
+      if ((await VideoEncoder.isConfigSupported(c).catch(() => ({}))).supported) { config = c; break outer; }
+    }
   }
   if (!config) throw new Error('H.264 non supporté pour ' + encW + '×' + encH);
   encoder = new VideoEncoder({
@@ -123,13 +136,15 @@ async function pump() {
       }
       if (encoder.encodeQueueSize > 4) continue; // en retard : on saute
       lastFrameAt = now;
-      ctx.drawImage(frame, 0, 0, encW, encH);
       if (ts0 === null) ts0 = frame.timestamp;
-      const scaled = new VideoFrame(canvas, { timestamp: frame.timestamp - ts0 });
       const key = forceKey || now - lastKeyAt > 2000;
       if (key) { forceKey = false; lastKeyAt = now; }
-      encoder.encode(scaled, { keyFrame: key });
-      scaled.close();
+      if (ctx) {
+        ctx.drawImage(frame, 0, 0, encW, encH);
+        const scaled = new VideoFrame(canvas, { timestamp: frame.timestamp - ts0 });
+        encoder.encode(scaled, { keyFrame: key });
+        scaled.close();
+      } else encoder.encode(frame, { keyFrame: key });
     } finally { frame.close(); }
   }
 }
@@ -145,7 +160,7 @@ async function start() {
   const r = await api.start(useLink ? null : target, uri, sourceId, screen.width * devicePixelRatio, screen.height * devicePixelRatio);
   if (!r.ok) { $('start').disabled = false; setState('arrêté', false); return setMsg(r.error || 'Échec'); }
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: { max: 1920 }, height: { max: 1920 }, frameRate: { max: 30 } }, audio: false });
   } catch (e) { await api.stop(); $('start').disabled = false; setState('arrêté', false); return setMsg('Capture refusée : ' + e.message); }
   stream.getVideoTracks()[0].addEventListener('ended', () => stop());
   $('preview').srcObject = stream; $('preview').play().catch(() => {});
@@ -169,6 +184,8 @@ async function stop() {
 api.on((ev) => {
   if (ev.type === 'accepted') {
     profile = { ...profile, ...ev.profile }; accepted = true; forceKey = true;
+    // capture directement a la taille / cadence du profil (Bluetooth = 720 px)
+    stream?.getVideoTracks()[0]?.applyConstraints({ width: { max: profile.maxSize }, height: { max: profile.maxSize }, frameRate: { max: profile.fps } }).catch(() => {});
     if (canvas) canvas.__src = null; // recree l'encodeur au bon profil
     setState('en direct', true); setMsg('Partage en cours.');
   } else if (ev.type === 'keyframe') forceKey = true;
