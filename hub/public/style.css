@@ -101,3 +101,8 @@ body.share { overflow:auto; }
 .source[aria-pressed="true"] { border-color:var(--accent); }
 .actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 #preview { width:100%; max-height:260px; background:#000; border-radius:8px; }
+.hubs { display:flex; flex-direction:column; gap:6px; }
+.hub { display:flex; justify-content:space-between; align-items:center; gap:10px; background:var(--bg); color:var(--fg); border:2px solid transparent; text-align:left; }
+.hub small { color:var(--muted); font:12px ui-monospace, monospace; }
+.hub[aria-pressed="true"] { border-color:var(--accent); }
+h3 .small { margin:0 0 0 8px; vertical-align:middle; }

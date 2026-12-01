@@ -324,7 +324,23 @@ async function refreshInfo() {
   showLink('btLink', 'Bluetooth', i.links.filter((l) => l.transport === 'bluetooth'));
   renderUsb(i.usb);
   renderAirPlay(i.airplay);
+  renderDiscovery(i.discovery);
 }
+
+// --- recherche par les autres PC du reseau (sans PIN, autorisation obligatoire)
+function renderDiscovery(d) {
+  if (!d) return;
+  const b = $('discoBtn');
+  b.setAttribute('aria-pressed', String(d.enabled));
+  b.textContent = `Visible par les autres PC : ${d.enabled ? 'on' : 'off'}`;
+  b.title = d.active ? '' : 'Port UDP 8767 indisponible : recherche impossible, utilise « Copier le lien »';
+  $('discoCode').textContent = d.code;
+}
+$('discoBtn').onclick = async () => {
+  const on = $('discoBtn').getAttribute('aria-pressed') !== 'true';
+  const r = await (await fetch(`/api/discovery?on=${on ? 1 : 0}`, { method: 'POST' })).json().catch(() => null);
+  if (r?.discovery) renderDiscovery(r.discovery);
+};
 
 // --- recopie AirPlay (UxPlay) : bouton on/off + recepteurs "CastApp-1", "CastApp-2", ...
 const apBtn = $('airplayBtn');

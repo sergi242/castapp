@@ -2,7 +2,7 @@
 // Fenetre "Partager cet ecran" (Electron) : capture -> H.264 (WebCodecs) -> main process -> WSS epingle vers l'autre PC.
 const $ = (id) => document.getElementById(id);
 const api = window.castappShare;
-let sourceId = null, stream = null, encoder = null, reader = null, running = false;
+let target = null, sourceId = null, stream = null, encoder = null, reader = null, running = false;
 let profile = { maxSize: 1920, bitrate: 6_000_000, fps: 30 };
 let accepted = false, forceKey = false, lastKeyAt = 0, lastFrameAt = 0, ts0 = null;
 let canvas = null, ctx = null, encW = 0, encH = 0;
@@ -11,6 +11,32 @@ function setState(text, on) { const s = $('state'); s.textContent = text; s.clas
 function setMsg(t) { $('msg').textContent = t || ''; }
 
 try { $('uri').value = localStorage.getItem('castapp.share.uri') || ''; } catch { /* stockage indisponible */ }
+
+// PC trouves sur le reseau
+async function scan() {
+  const box = $('hubs');
+  box.replaceChildren(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'Recherche…' }));
+  $('rescan').disabled = true;
+  const list = await api.discover().catch(() => []);
+  $('rescan').disabled = false;
+  box.replaceChildren();
+  if (!list.length) {
+    box.append(Object.assign(document.createElement('p'), { className: 'hint', textContent: "Aucun PC trouvé. Ouvre CastApp sur l'autre PC (même réseau, pare-feu autorisé), puis « Rechercher »." }));
+    target = null; return;
+  }
+  let prev = null;
+  try { prev = localStorage.getItem('castapp.share.fp'); } catch { /* ignore */ }
+  for (const h of list) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'hub'; b.setAttribute('aria-pressed', 'false');
+    const name = document.createElement('strong'); name.textContent = h.name;
+    const meta = document.createElement('small'); meta.textContent = `${h.host} · code ${h.code}`;
+    b.append(name, meta);
+    b.onclick = () => { target = h; for (const o of box.children) o.setAttribute('aria-pressed', String(o === b)); };
+    box.append(b);
+    if (h.fingerprint === prev || list.length === 1) b.click();
+  }
+}
 
 async function loadSources() {
   const list = await api.sources();
@@ -110,12 +136,13 @@ async function pump() {
 
 async function start() {
   const uri = $('uri').value.trim();
-  if (!/^castapp:\/\/pair\?/.test(uri)) return setMsg("Colle d'abord le lien castapp://… de l'autre PC.");
+  const useLink = /^castapp:\/\/pair\?/.test(uri) && $('uri').closest('details').open;
+  if (!target && !useLink) return setMsg('Choisis le PC qui affiche dans la liste (ou colle un lien).');
   if (!sourceId) return setMsg('Choisis un écran ou une fenêtre.');
-  try { localStorage.setItem('castapp.share.uri', uri); } catch { /* ignore */ }
+  try { if (useLink) localStorage.setItem('castapp.share.uri', uri); else localStorage.setItem('castapp.share.fp', target.fingerprint); } catch { /* ignore */ }
   $('start').disabled = true; setMsg('Connexion…'); setState('connexion', false);
   accepted = false; ts0 = null;
-  const r = await api.start(uri, sourceId, screen.width * devicePixelRatio, screen.height * devicePixelRatio);
+  const r = await api.start(useLink ? null : target, uri, sourceId, screen.width * devicePixelRatio, screen.height * devicePixelRatio);
   if (!r.ok) { $('start').disabled = false; setState('arrêté', false); return setMsg(r.error || 'Échec'); }
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
@@ -123,7 +150,7 @@ async function start() {
   stream.getVideoTracks()[0].addEventListener('ended', () => stop());
   $('preview').srcObject = stream; $('preview').play().catch(() => {});
   running = true; $('stop').disabled = false;
-  setMsg("En attente de l'autorisation sur l'autre PC…");
+  setMsg(useLink ? "En attente de l'autorisation sur l'autre PC…" : `Sur « ${target.name} », vérifie le code ${target.code} puis clique « Autoriser ».`);
   pump().catch((e) => { setMsg(e.message); stop(); });
 }
 
@@ -151,4 +178,8 @@ api.on((ev) => {
 $('start').onclick = start;
 $('stop').onclick = () => { setMsg('Arrêté.'); stop(); };
 if (!api) setMsg('Disponible uniquement dans l’application Windows CastApp.');
-else loadSources().catch((e) => setMsg(e.message));
+else {
+  $('rescan').onclick = () => scan();
+  scan();
+  loadSources().catch((e) => setMsg(e.message));
+}

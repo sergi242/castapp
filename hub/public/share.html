@@ -13,9 +13,14 @@
 </header>
 <main class="share-main">
   <section>
-    <h3>1. Lien du PC qui reçoit</h3>
-    <p class="hint">Sur l'autre PC : CastApp → « Connecter un appareil » → <em>Copier le lien</em>, puis colle-le ici (par messagerie, clé USB, etc.).</p>
-    <input id="uri" type="text" placeholder="castapp://pair?h=…&amp;fp=…&amp;pin=…" spellcheck="false" autocomplete="off">
+    <h3>1. PC qui affiche <button id="rescan" type="button" class="ghost small">Rechercher</button></h3>
+    <p class="hint">PC CastApp ouverts sur le même réseau. Choisis-en un : il devra cliquer « Autoriser ».</p>
+    <div id="hubs" class="hubs"><p class="hint">Recherche…</p></div>
+    <details class="manual">
+      <summary>Pas dans la liste ? Coller un lien</summary>
+      <p class="hint">Sur le PC qui affiche : « Connecter un appareil » → <em>Copier le lien (autre PC)</em>.</p>
+      <input id="uri" type="text" placeholder="castapp://pair?h=…&amp;fp=…&amp;pin=…" spellcheck="false" autocomplete="off">
+    </details>
   </section>
   <section>
     <h3>2. Écran ou fenêtre à partager</h3>

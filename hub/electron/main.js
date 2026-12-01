@@ -6,6 +6,7 @@ const { app, BrowserWindow, dialog, shell, ipcMain, desktopCapturer, session } =
 const path = require('path');
 const { createHub } = require('../src/server');
 const { parsePairUri, connectSender } = require('../src/sender');
+const { discoverHubs } = require('../src/discovery');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 app.setAppUserModelId('app.castapp.desktop');
@@ -22,7 +23,9 @@ async function approve(info) {
     message: `Autoriser « ${info.name} » (${PLATFORMS[info.platform] || info.platform}) à partager son écran ?`,
     detail: info.platform === 'ios-airplay'
       ? `Recopie de l'écran (AirPlay)\n${info.ip}`
-      : `Liaison : ${LINK_NAMES[info.transport] || info.transport}\nAdresse : ${info.ip}`,
+      : info.pinless
+        ? `PC trouvé sur le réseau (${info.ip})\n\nVérifie que l'autre PC affiche le code : ${info.code}\nSi le code est différent, clique « Refuser ».`
+        : `Liaison : ${LINK_NAMES[info.transport] || info.transport}\nAdresse : ${info.ip}`,
   });
   return r.response === 0;
 }
@@ -71,10 +74,19 @@ ipcMain.handle('share:sources', async (e) => {
   const list = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 } });
   return list.map((s) => ({ id: s.id, name: s.name, screen: s.id.startsWith('screen:'), thumb: s.thumbnail.toDataURL() }));
 });
-ipcMain.handle('share:start', async (e, { uri, sourceId, width, height }) => {
+// recherche des PC CastApp sur le reseau (sauf celui-ci)
+ipcMain.handle('share:discover', async (e) => {
+  if (e.sender !== shareWin?.webContents) return [];
+  const list = await discoverHubs({ timeoutMs: 1500 });
+  return list.filter((h) => h.fingerprint !== hub.fingerprint);
+});
+ipcMain.handle('share:start', async (e, { uri, target, sourceId, width, height }) => {
   if (e.sender !== shareWin?.webContents) return { ok: false };
-  const pair = parsePairUri(uri);
-  if (!pair) return { ok: false, error: "Lien d'appairage invalide" };
+  // PC trouve par la recherche : empreinte epinglee, pas de PIN (le PC principal autorise)
+  const pair = target && /^[0-9a-f]{64}$/.test(target.fingerprint || '')
+    ? { hosts: [String(target.host)], port: Number(target.port) || 8765, fingerprint: target.fingerprint, pin: '' }
+    : parsePairUri(uri);
+  if (!pair) return { ok: false, error: "Choisis un PC dans la liste (ou colle un lien valide)" };
   stopShare();
   pendingSource = sourceId;
   sender = connectSender(pair, {

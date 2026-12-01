@@ -12,6 +12,7 @@ const { loadOrCreateCert } = require('./cert');
 const { PROFILES, links, transportForLocalAddress } = require('./links');
 const { createUsbManager } = require('./adb');
 const { createAirPlay } = require('./airplay');
+const { DISCOVERY_PORT, createDiscoveryResponder, verifyCode } = require('./discovery');
 
 const PUBLIC = path.join(__dirname, '..', 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
@@ -37,6 +38,10 @@ async function createHub(opts = {}) {
   let programId = null; // "ecran principal" : la source affichee dans la fenetre principale
   const fails = new Map(); // ip -> {n, until}
   let globalFails = 0, globalUntil = 0;
+  // PC trouves par la recherche reseau : pas de PIN, mais autorisation obligatoire sur ce PC.
+  // Anti-spam : une seule demande en attente par adresse, 3 au total, 1 min de blocage apres un refus.
+  const pinlessPending = new Set();
+  const pinlessDenied = new Map(); // ip -> until
 
   // t = liaison de chaque adresse (w = Wi-Fi/LAN, u = USB, b = Bluetooth) : le telephone n'essaie que celle choisie
   const LINK_CODE = { wifi: 'w', usb: 'u', bluetooth: 'b' };
@@ -77,6 +82,7 @@ async function createHub(opts = {}) {
         pin, port, ips, links: ls, qr, qrText, fingerprint: tls.fingerprint, hostname: os.hostname(),
         usb: { available: !!usb?.available, devices: usb ? usb.list() : [] },
         airplay: airplay.status(),
+        discovery: { enabled: discoveryEnabled, active: discoveryActive, code: verifyCode(tls.fingerprint) },
       });
     }
     // actions : POST + Origin du dashboard obligatoires (une page web tierce ne peut pas les declencher)
@@ -86,6 +92,12 @@ async function createHub(opts = {}) {
       const ok = await airplay.setEnabled(url.searchParams.get('on') === '1');
       saveSettings({ airplay: airplay.enabled });
       return json(ok ? 200 : 503, { ok, airplay: airplay.status() });
+    }
+    if (url.pathname === '/api/discovery') {
+      if (!actionOk()) return json(403, { ok: false });
+      discoveryEnabled = url.searchParams.get('on') === '1';
+      saveSettings({ discovery: discoveryEnabled });
+      return json(200, { ok: true, discovery: { enabled: discoveryEnabled, active: discoveryActive, code: verifyCode(tls.fingerprint) } });
     }
     if (url.pathname === '/api/usb/launch') {
       if (!actionOk()) return json(403, { ok: false });
@@ -185,9 +197,15 @@ async function createHub(opts = {}) {
         try { h = JSON.parse(data.toString()); } catch { return ws.close(4002, 'bad hello'); }
         if (h.type !== 'hello') return ws.close(4002, 'hello expected');
         if (isLocked(ip)) { ws.send(JSON.stringify({ type: 'rejected', reason: 'Trop d\'essais, patiente 1 min' })); return ws.close(4005, 'locked'); }
+        // PC trouve par la recherche reseau : sans PIN (l'autorisation sur ce PC suffit), si la recherche est active
+        const pinless = h.platform === 'pc' && !h.pin && discoveryEnabled;
+        if (pinless) {
+          if (Date.now() < (pinlessDenied.get(ip) || 0)) { ws.send(JSON.stringify({ type: 'rejected', reason: 'Refusé récemment, patiente 1 min' })); return ws.close(4006, 'denied'); }
+          if (pinlessPending.has(ip) || pinlessPending.size >= 3) { ws.send(JSON.stringify({ type: 'rejected', reason: 'Demande déjà en attente sur le PC principal' })); return ws.close(4007, 'pending'); }
+        }
         const given = crypto.createHash('sha256').update(String(h.pin ?? '')).digest();
         const want = crypto.createHash('sha256').update(pin).digest();
-        if (!crypto.timingSafeEqual(given, want)) {
+        if (!pinless && !crypto.timingSafeEqual(given, want)) {
           recordFail(ip);
           ws.send(JSON.stringify({ type: 'rejected', reason: 'PIN invalide' }));
           return ws.close(4003, 'bad pin');
@@ -197,10 +215,13 @@ async function createHub(opts = {}) {
           name: String(h.name || 'Appareil').slice(0, 40),
           platform: ['android', 'ios', 'pc'].includes(h.platform) ? h.platform : 'other',
           width: Number(h.width) || 0, height: Number(h.height) || 0, ip, transport,
+          ...(pinless ? { pinless: true, code: verifyCode(tls.fingerprint) } : {}),
         };
         helloing = true;
         let ok = false;
+        if (pinless) pinlessPending.add(ip);
         try { ok = await approve(info); } catch { ok = false; }
+        if (pinless) { pinlessPending.delete(ip); if (!ok) pinlessDenied.set(ip, Date.now() + LOCK_MS); }
         if (!ok) { ws.send(JSON.stringify({ type: 'rejected', reason: 'Refuse sur l\'ordinateur' })); return ws.close(4006, 'denied'); }
         if (ws.readyState !== 1) return;
         clearTimeout(helloTimer);
@@ -235,6 +256,14 @@ async function createHub(opts = {}) {
     });
   }
 
+  // ---- recherche des PC sur le reseau (UDP) : on repond avec nom + port + empreinte
+  let discoveryEnabled = opts.discovery?.enabled ?? (loadSettings().discovery !== false);
+  let discoveryActive = false, tlsPort = port;
+  const discovery = createDiscoveryResponder({
+    port: opts.discovery?.port ?? DISCOVERY_PORT,
+    info: () => (discoveryEnabled ? { name: os.hostname(), port: tlsPort, fp: tls.fingerprint } : null),
+  });
+
   const listen = (srv, p, host) => new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(p, host, () => resolve(srv.address().port)); });
   return {
     async resetLockouts() { fails.clear(); globalFails = 0; globalUntil = 0; },
@@ -244,7 +273,8 @@ async function createHub(opts = {}) {
       const p = await listen(ingestServer, port, '0.0.0.0');
       const vp = await listen(viewServer, dashboardPort, '127.0.0.1');
       for (const h of ['127.0.0.1', 'localhost']) allowedHosts.add(`${h}:${vp}`);
-      this.dashboardUrl = `http://127.0.0.1:${vp}/`; this.port = p;
+      this.dashboardUrl = `http://127.0.0.1:${vp}/`; this.port = p; tlsPort = p;
+      discoveryActive = await discovery.start(); // port UDP deja pris : recherche indisponible, le reste marche
       usb?.start();
       const want = opts.airplay?.enabled ?? loadSettings().airplay;
       if (want) await airplay.setEnabled(true);
@@ -254,6 +284,7 @@ async function createHub(opts = {}) {
     close: () => new Promise((resolve) => {
       usb?.stop();
       airplay.close();
+      discovery.stop();
       for (const c of [...wssIngest.clients, ...wssView.clients]) c.terminate();
       ingestServer.close(); viewServer.close(() => resolve());
       ingestServer.closeAllConnections?.(); viewServer.closeAllConnections?.();

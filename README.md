@@ -60,12 +60,15 @@ Bouton **« Écran principal »** en haut : ouvre une fenêtre qui n'affiche **q
 
 ### Partager l'écran d'un autre PC du réseau
 
-Chaque PC Windows avec CastApp peut **envoyer** son écran vers le PC qui affiche (même canal chiffré que les téléphones).
-1. Sur le PC qui **reçoit** : « Connecter un appareil » → **« Copier le lien (autre PC) »**, puis transmets ce lien `castapp://pair?…` à l'autre PC (messagerie, clé USB…).
-2. Sur le PC qui **envoie** : CastApp → **« Partager cet écran »** → colle le lien → choisis l'écran ou une fenêtre → **« Démarrer le partage »**.
-3. Sur le PC qui reçoit : « Autoriser ». L'écran du PC arrive en tuile (1920 px, 6 Mbit/s, 30 i/s sur Wi-Fi/câble) et peut passer en écran principal.
+Chaque PC Windows avec CastApp peut **envoyer** son écran vers le PC qui affiche (le « PC principal »). Aucun lien ni PIN : recherche automatique sur le réseau, puis autorisation sur le PC principal.
+1. Les deux PC sur le **même réseau**, CastApp ouvert sur les deux (pare-feu autorisé au 1er lancement).
+2. Sur le PC qui **envoie** : **« Partager cet écran »** → le PC principal apparaît dans la liste (nom + code) → choisis l'écran ou une fenêtre → **« Démarrer le partage »**.
+3. Sur le PC principal : une fenêtre demande d'autoriser ce PC et affiche un **code** (ex. `A3F2 4A12`). Vérifie que c'est le même code que dans la liste de l'autre PC, puis **« Autoriser »**. L'écran arrive en tuile (1920 px, 6 Mbit/s, 30 i/s sur Wi-Fi/câble) et peut passer en écran principal.
 
-Le lien contient l'empreinte du certificat : le PC émetteur refuse tout autre serveur avant d'envoyer le PIN. Encodage H.264 par le PC émetteur (WebCodecs, accélération matérielle si disponible). Pas de son.
+Sécurité : le PC principal répond à la recherche (UDP 8767) avec l'empreinte de son certificat ; le PC émetteur l'épingle et n'accepte rien d'autre (canal TLS chiffré). Sans PIN, c'est **l'autorisation sur le PC principal + le code identique** qui protège : si le code diffère, refuse. Anti-spam : une demande en attente par adresse, 3 au total, 1 min de blocage après un refus. Les téléphones gardent le PIN.
+Pour ne plus être visible : « Connecter un appareil » → onglet Wi-Fi → *Visible par les autres PC : off* (les PC doivent alors utiliser *Copier le lien (autre PC)* + « Coller un lien », avec PIN).
+
+Encodage H.264 par le PC émetteur (WebCodecs, accélération matérielle si disponible). Pas de son.
 
 ## iPhone sans app (AirPlay)
 
@@ -161,7 +164,7 @@ npm run test:pc         # seulement PC émetteur + écran principal (sans naviga
 ```
 Le test lance le hub, 3 faux téléphones (ffmpeg → H.264 → WSS épinglé) et un dashboard Chromium, puis vérifie : 3 tuiles distinctes décodées, late-join, déconnexion, PIN erroné refusé, **mauvaise empreinte refusée**, **ws:// non chiffré refusé**, **verrouillage après 5 échecs**, dashboard inaccessible avec un Host étranger, lancement USB refusé depuis une autre page web, liaisons classées (wifi/usb/bluetooth), tuile d'ajout, **agrandir / réduire** un écran, **fenêtre écran principal** (une seule source, bascule avec la touche 2, décodage de la nouvelle source).
 
-`tools/pc-share-test.js` : l'émetteur PC (`src/sender.js`) contre un vrai hub : lien d'appairage analysé, **mauvaise empreinte refusée avant le PIN**, mauvais PIN, adresse injoignable → suivante, profil 1920 px, tuile `pc`, flux H.264 (ffmpeg) découpé SPS/PPS + images clés ; écran principal : 1re source par défaut, bascule, id inconnu ignoré, retour à la suivante quand la source part.
+`tools/pc-share-test.js` : l'émetteur PC (`src/sender.js`) contre un vrai hub : lien d'appairage analysé, **mauvaise empreinte refusée avant le PIN**, mauvais PIN, adresse injoignable → suivante, profil 1920 px, tuile `pc`, flux H.264 (ffmpeg) découpé SPS/PPS + images clés ; **recherche réseau** (PC trouvé avec son code, connexion sans PIN acceptée seulement après autorisation, refus → blocage 1 min, téléphone sans PIN refusé, recherche désactivée → invisible et PIN exigé, bascule refusée depuis une autre page web) ; écran principal : 1re source par défaut, bascule, id inconnu ignoré, retour à la suivante quand la source part.
 
 `tools/airplay-test.js` (sans iPhone ni UxPlay) : ffmpeg paquetise du H.264 en RTP (NAL simples, STAP-A, FU-A) et l'envoie aux ports locaux des récepteurs AirPlay, comme UxPlay avec `-vrtp`. Vérifie : reconstitution des images, perte de paquet (attente de l'image clé suivante), rebouclage du numéro de séquence, activation refusée depuis une autre page web, tuile `ios-airplay` décodée avec le nom de l'iPhone, confirmation PC et refus, *Agrandir* + *Déconnecter*, fin de connexion, désactivation. Sous Windows, il lance aussi un **faux UxPlay** (`tools/fake-uxplay.js`, mêmes arguments et logs) pour vérifier : lancement, nom de l'iPhone lu dans les logs, *Déconnecter* → relance, fin de recopie détectée par les connexions TCP, arrêt + erreur affichée si UxPlay plante en boucle.
 

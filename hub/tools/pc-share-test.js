@@ -6,6 +6,7 @@ const path = require('path');
 const WebSocket = require('ws');
 const { createHub } = require('../src/server');
 const { parsePairUri, connectSender, splitAnnexB } = require('../src/sender');
+const { discoverHubs, verifyCode } = require('../src/discovery');
 
 const PORT = 18775, PIN = '135790';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -22,7 +23,7 @@ function connect(uri, opts = {}) {
 }
 
 (async () => {
-  const hub = await createHub({ port: PORT, dashboardPort: 0, pin: PIN, dataDir: path.join(os.tmpdir(), 'castapp-pctest-' + process.pid) });
+  const hub = await createHub({ port: PORT, dashboardPort: 0, pin: PIN, dataDir: path.join(os.tmpdir(), 'castapp-pctest-' + process.pid), discovery: { port: 18767 } });
   await hub.listen();
   const fp = hub.fingerprint;
   const uri = (o = {}) => `castapp://pair?h=${o.h || '127.0.0.1'}&t=w&p=${PORT}&fp=${o.fp || fp}&pin=${o.pin || PIN}`;
@@ -97,6 +98,40 @@ function connect(uri, opts = {}) {
   check('plus de source -> aucun ecran principal', hub.programId === null && programs.at(-1) === null);
 
   viewer.close(); await hub.close();
+
+  // ---- recherche des PC sur le reseau + connexion sans PIN (autorisation obligatoire)
+  let answer = true; const asked = [];
+  const hub2 = await createHub({ port: PORT + 20, dashboardPort: 0, pin: PIN, usb: false, dataDir: path.join(os.tmpdir(), 'castapp-pctest2-' + process.pid),
+    discovery: { port: 18768, enabled: true }, approve: async (info) => { asked.push(info); return answer; } });
+  await hub2.listen();
+  const found = await discoverHubs({ port: 18768, timeoutMs: 800, extraTargets: ['127.0.0.1'] });
+  const me = found.find((h) => h.fingerprint === hub2.fingerprint);
+  check('recherche : PC trouve avec port et code', !!me && me.port === PORT + 20 && me.code === verifyCode(hub2.fingerprint), JSON.stringify(me));
+  const target = { hosts: ['127.0.0.1'], port: me?.port, fingerprint: me?.fingerprint, pin: '' };
+  const viaTarget = (name) => new Promise((resolve) => {
+    const r = {}; r.sender = connectSender(target, { name, openTimeoutMs: 2000, onAccepted: (p) => { r.profile = p; resolve(r); }, onClose: (reason) => { r.reason = reason; resolve(r); } });
+  });
+  const okPc = await viaTarget('Salle');
+  check('sans PIN : accepte apres autorisation, code montre au PC principal', !!okPc.profile && asked.at(-1)?.pinless === true && asked.at(-1)?.code === me?.code);
+  okPc.sender.close(); await wait(200);
+  answer = false;
+  const denied = await viaTarget('Intrus');
+  const again = await viaTarget('Intrus');
+  check('refus -> nouvelle demande bloquee 1 min (pas de spam)', !denied.profile && !again.profile && /Refus/.test(denied.reason) && /récemment/.test(again.reason) && asked.filter((a) => a.name === 'Intrus').length === 1, `${denied.reason} / ${again.reason}`);
+  const phone = await new Promise((resolve) => { // un telephone sans PIN reste refuse
+    const w = new WebSocket(`wss://127.0.0.1:${PORT + 20}/ingest`, { rejectUnauthorized: false });
+    w.on('open', () => w.send(JSON.stringify({ type: 'hello', name: 'x', platform: 'android', pin: '' })));
+    w.on('message', (m) => resolve(JSON.parse(m.toString()).reason)); w.on('error', () => resolve('err'));
+  });
+  check('telephone sans PIN refuse', phone === 'PIN invalide', phone);
+  await hub2.resetLockouts();
+  const off = await fetch(hub2.dashboardUrl + 'api/discovery?on=0', { method: 'POST', headers: { origin: hub2.dashboardUrl.replace(/\/$/, '') } }).then((r) => r.json());
+  const evilToggle = await fetch(hub2.dashboardUrl + 'api/discovery?on=1', { method: 'POST', headers: { origin: 'http://evil.example' } }).then((r) => r.status);
+  const hidden = await discoverHubs({ port: 18768, timeoutMs: 600, extraTargets: ['127.0.0.1'] });
+  answer = true;
+  const noPin = await viaTarget('Salle');
+  check('recherche desactivee : invisible, sans PIN refuse, bascule protegee', off.discovery?.enabled === false && evilToggle === 403 && !hidden.some((h) => h.fingerprint === hub2.fingerprint) && noPin.reason === 'PIN invalide', noPin.reason);
+  await hub2.close();
   const ok = results.every(Boolean);
   console.log(ok ? 'RESULTAT PC/ECRAN PRINCIPAL: OK' : 'RESULTAT PC/ECRAN PRINCIPAL: ECHEC');
   process.exit(ok ? 0 : 1);
