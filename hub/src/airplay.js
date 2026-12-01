@@ -6,14 +6,14 @@
 //
 // Options UxPlay verifiees dans le source (uxplay.cpp v1.74) :
 //   -n nom  -nh  -m mac (Device ID, "use for concurrent UxPlays")  -p n (TCP+UDP n,n+1,n+2)
-//   -pin xxxx (4 chiffres)  -reg fichier  -key fichier  -a (pas d'audio)  -d 1 (log "Open connections: N")
+//   -pin xxxx (4 chiffres)  -reg fichier  -key fichier  -a (pas d'audio)
 //   -vrtp pl : le pipeline devient "... h264parse ! rtph264pay <pl>"   (UxPlay >= 1.73)
 const dgram = require('dgram');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn, spawnSync } = require('child_process');
+const { spawn, spawnSync, execFile } = require('child_process');
 const { FLAG_CONFIG, FLAG_KEY } = require('./protocol');
 
 const SC = Buffer.from([0, 0, 0, 1]);
@@ -108,18 +108,40 @@ function findUxPlay() {
   return first || null;
 }
 
-function uxplayVersion(bin) {
-  const r = spawnSync(bin, ['-v'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+function uxplayVersion(bin, pre = []) {
+  const r = spawnSync(bin, [...pre, '-v'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
   const m = /UxPlay version ([\d.]+)/i.exec(`${r.stdout || ''}${r.stderr || ''}`);
   return m ? m[1] : null;
 }
 const versionOk = (v) => { if (!v) return false; const [a, b] = v.split('.').map(Number); return a > 1 || (a === 1 && b >= 73); };
 
 /**
+ * Connexions TCP etablies par processus (Windows : Get-NetTCPConnection, etat non traduit).
+ * Sert a detecter la fin de la recopie : sous Windows, UxPlay ne vide son stdout immediatement
+ * que SANS -d (setbuf(stdout, NULL) si !debug_log), donc pas de "Open connections: 0" fiable.
+ */
+function tcpEstablishedByPid(pids) {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32' || !pids.length) return resolve(null);
+    // (Get-NetTCPConnection -OwningProcess sort en erreur s'il n'y a AUCUNE connexion : on filtre apres coup,
+    //  et -InputObject @(...) donne "[]" quand la liste est vide)
+    const ids = pids.map(Number).join(',');
+    const cmd = `ConvertTo-Json -Compress -InputObject @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object { @(${ids}) -contains $_.OwningProcess } | Select-Object OwningProcess,LocalPort)`;
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, timeout: 8000 }, (err, out) => {
+      try {
+        const list = [].concat(JSON.parse(out) || []);
+        resolve(list.map((c) => ({ pid: c.OwningProcess, port: c.LocalPort })));
+      } catch { resolve(null); } // reponse illisible : on ne sait pas
+    });
+  });
+}
+
+/**
  * Gestionnaire AirPlay attache au hub.
  * hub = { approve, canAddSession, addSession, pushFrame, removeSession }
  * opts : slots (4), prefix ('CastApp'), basePort (7200), dataDir, idleMs, spawn (false = tests : pas d'UxPlay,
- *        seulement les ports UDP), bin (chemin uxplay), pin (4 chiffres)
+ *        seulement les ports UDP), bin (chemin uxplay), binArgs (arguments places avant ceux d'UxPlay : tests),
+ *        pin (4 chiffres), pollMs (verification des connexions TCP)
  */
 function createAirPlay(hub, opts = {}) {
   const count = Math.max(1, Math.min(16, opts.slots ?? (Number(process.env.CASTAPP_AIRPLAY_SLOTS) || 4)));
@@ -127,20 +149,24 @@ function createAirPlay(hub, opts = {}) {
   const basePort = opts.basePort ?? 7200;
   const dataDir = opts.dataDir || path.join(os.homedir(), '.castapp');
   const idleMs = opts.idleMs ?? 10 * 60_000; // filet de securite : l'iPhone n'envoie rien si l'ecran ne bouge pas
+  const pollMs = opts.pollMs ?? 3000;
   const doSpawn = opts.spawn !== false;
   const pin = opts.pin || String(crypto.randomInt(1, 10000)).padStart(4, '0');
   const bin = doSpawn ? (opts.bin !== undefined ? opts.bin : findUxPlay()) : null;
-  const version = bin ? uxplayVersion(bin) : null;
+  const binArgs = opts.binArgs || [];
+  const version = bin ? uxplayVersion(bin, binArgs) : null;
   const available = !doSpawn || (!!bin && versionOk(version));
   const log = opts.log || ((...a) => console.log('[airplay]', ...a));
 
-  let enabled = false;
+  let enabled = false, pollTimer = null;
   const slots = [];
+  const tcpPorts = (slot) => { const p = basePort + (slot.k - 1) * 10; return [p, p + 1, p + 2]; };
 
   function makeSlot(k) {
     const slot = {
       k, name: `${prefix}-${k}`, port: 0, udp: null, proc: null, state: 'idle', session: null,
       blockedSsrc: null, gen: 0, client: null, pendingCfg: null, pendingKey: null, idleTimer: null, restartTimer: null,
+      lines: [], exits: [], failed: null, noConn: 0,
     };
     slot.depack = new H264Depacketizer((au) => onAU(slot, au));
     return slot;
@@ -149,8 +175,9 @@ function createAirPlay(hub, opts = {}) {
   function endSession(slot, why) {
     clearTimeout(slot.idleTimer);
     slot.gen++;
-    if (slot.session) { log(`${slot.name}: fin (${why})`); hub.removeSession(slot.session); }
-    slot.session = null; slot.state = 'idle'; slot.pendingCfg = slot.pendingKey = null; slot.client = null;
+    if (slot.session) log(`${slot.name}: fin (${why})`);
+    if (slot.session) hub.removeSession(slot.session);
+    slot.session = null; slot.state = 'idle'; slot.pendingCfg = slot.pendingKey = null; slot.noConn = 0;
     slot.depack.reset();
   }
 
@@ -158,7 +185,7 @@ function createAirPlay(hub, opts = {}) {
   function drop(slot, why) {
     slot.blockedSsrc = slot.depack.ssrc;
     endSession(slot, why);
-    if (slot.proc) { const p = slot.proc; slot.proc = null; p.kill(); }
+    if (slot.proc) { const p = slot.proc; p.expected = true; slot.proc = null; p.kill(); }
   }
 
   function armIdle(slot) {
@@ -200,24 +227,39 @@ function createAirPlay(hub, opts = {}) {
     slot.pendingCfg = slot.pendingKey = null;
   }
 
-  // Lignes de log UxPlay (stdout) : qui se connecte, et fin de connexion.
+  // Lignes de log UxPlay (stdout, non bufferise sous Windows sans -d) : qui se connecte, et perte de connexion.
   function onLog(slot, line) {
+    if (line.trim()) { slot.lines.push(line.slice(0, 300)); if (slot.lines.length > 20) slot.lines.shift(); }
     const req = /connection request from (.*) \((.*)\) with deviceID = (.*)$/.exec(line);
     if (req) { slot.client = { name: req[1].trim(), model: req[2].trim(), id: req[3].trim() }; return; }
-    const oc = /Open connections: (\d+)/.exec(line);
+    const oc = /Open connections: (\d+)/.exec(line); // seulement avec -d (non utilise par defaut)
     if ((oc && oc[1] === '0') || /lost connection with client/.test(line)) endSession(slot, 'iPhone deconnecte');
   }
 
+  // Fin de recopie : plus aucune connexion TCP etablie sur les ports de l'instance (2 verifications de suite).
+  async function pollConnections() {
+    const watched = slots.filter((s) => s.proc && s.state !== 'idle');
+    if (!watched.length) return;
+    const conns = await tcpEstablishedByPid(watched.map((s) => s.proc.pid));
+    if (!conns) return; // impossible de savoir : on garde le minuteur d'inactivite
+    for (const s of watched) {
+      if (!s.proc) continue;
+      const ports = tcpPorts(s);
+      const n = conns.filter((c) => c.pid === s.proc.pid && ports.includes(c.port)).length;
+      s.noConn = n ? 0 : s.noConn + 1;
+      if (s.noConn >= 2) endSession(s, 'iPhone deconnecte (plus de connexion)');
+    }
+  }
+
   function startProc(slot) {
-    if (!enabled || !doSpawn || slot.proc) return;
+    if (!enabled || !doSpawn || slot.proc || slot.failed) return;
     const keyDir = path.join(dataDir, 'airplay');
     fs.mkdirSync(keyDir, { recursive: true });
     const mac = `02:ca:57:00:00:${slot.k.toString(16).padStart(2, '0')}`;
-    const args = ['-n', slot.name, '-nh', '-m', mac, '-p', String(basePort + (slot.k - 1) * 10),
-      '-pin', pin, '-reg', path.join(keyDir, `register-${slot.k}.txt`), '-key', path.join(keyDir, `key-${slot.k}.pem`),
-      '-a', '-d', '1',
+    const args = ['-n', slot.name, '-nh', '-m', mac, '-p', String(tcpPorts(slot)[0]),
+      '-pin', pin, '-reg', path.join(keyDir, `register-${slot.k}.txt`), '-key', path.join(keyDir, `key-${slot.k}.pem`), '-a',
       '-vrtp', `config-interval=-1 ! udpsink host=127.0.0.1 port=${slot.port}`];
-    const p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const p = spawn(bin, [...binArgs, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     slot.proc = p;
     let buf = '';
     const onData = (d) => {
@@ -226,15 +268,26 @@ function createAirPlay(hub, opts = {}) {
       for (const l of lines) onLog(slot, l);
     };
     p.stdout.on('data', onData); p.stderr.on('data', onData);
-    p.on('error', (e) => log(`${slot.name}: ${e.message}`));
+    p.on('error', (e) => onLog(slot, `erreur : ${e.message}`));
     p.on('exit', (code) => {
       if (slot.proc === p) slot.proc = null;
       endSession(slot, `UxPlay arrete (${code})`);
-      // relance (apres "Deconnecter", refus, ou plantage) tant que la recopie est activee
       clearTimeout(slot.restartTimer);
-      if (enabled) slot.restartTimer = setTimeout(() => startProc(slot), 1500);
+      if (!enabled) return;
+      // plantage en boucle (port pris, plugin GStreamer manquant, pare-feu...) : on arrete et on montre l'erreur
+      if (!p.expected) {
+        const now = Date.now();
+        slot.exits = slot.exits.filter((t) => now - t < 20_000).concat(now);
+        if (slot.exits.length >= 3) {
+          slot.failed = slot.lines.slice(-6).join('\n') || `UxPlay s'arrete aussitot (code ${code})`;
+          log(`${slot.name}: UxPlay s'arrete en boucle, abandon :\n${slot.failed}`);
+          return;
+        }
+      }
+      // relance (apres "Deconnecter", refus, ou plantage isole) tant que la recopie est activee
+      slot.restartTimer = setTimeout(() => startProc(slot), p.expected ? 500 : 1500);
     });
-    log(`${slot.name} pret (ports ${basePort + (slot.k - 1) * 10}-${basePort + (slot.k - 1) * 10 + 2}, RTP 127.0.0.1:${slot.port})`);
+    log(`${slot.name} lance (ports ${tcpPorts(slot)[0]}-${tcpPorts(slot)[2]}, RTP 127.0.0.1:${slot.port})`);
   }
 
   async function openSlot(k) {
@@ -254,8 +307,10 @@ function createAirPlay(hub, opts = {}) {
     status() {
       return {
         available, enabled, version, pin, minVersion: '1.73',
-        error: available ? null : (bin ? `UxPlay ${version || '?'} trop ancien (1.73+ requis)` : 'UxPlay introuvable'),
-        receivers: (enabled ? slots : []).map((s) => ({ name: s.name, busy: s.state !== 'idle', running: !doSpawn || !!s.proc })),
+        error: available ? null : (bin ? `UxPlay ${version || '?'} trop ancien ou illisible (1.73+ requis)` : 'UxPlay introuvable'),
+        receivers: (enabled ? slots : []).map((s) => ({
+          name: s.name, busy: s.state !== 'idle', running: !doSpawn || !!s.proc, error: s.failed,
+        })),
       };
     },
     async setEnabled(on) {
@@ -266,11 +321,16 @@ function createAirPlay(hub, opts = {}) {
       if (on) {
         for (let k = 1; k <= count; k++) slots.push(await openSlot(k));
         slots.forEach(startProc);
+        if (doSpawn) {
+          let busy = false;
+          pollTimer = setInterval(async () => { if (busy) return; busy = true; try { await pollConnections(); } finally { busy = false; } }, pollMs);
+        }
       } else {
+        clearInterval(pollTimer);
         for (const s of slots.splice(0)) {
           clearTimeout(s.restartTimer);
           endSession(s, 'recopie desactivee');
-          if (s.proc) { const p = s.proc; s.proc = null; p.kill(); }
+          if (s.proc) { const p = s.proc; p.expected = true; s.proc = null; p.kill(); }
           s.udp?.close();
         }
       }

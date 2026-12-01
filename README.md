@@ -73,7 +73,7 @@ pacman -S --needed git mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-gcc min
   mingw-w64-ucrt-x86_64-libplist mingw-w64-ucrt-x86_64-gstreamer mingw-w64-ucrt-x86_64-gst-plugins-base \
   mingw-w64-ucrt-x86_64-gst-plugins-good mingw-w64-ucrt-x86_64-gst-plugins-bad mingw-w64-ucrt-x86_64-gst-libav
 git clone https://github.com/FDH2/UxPlay && cd UxPlay && mkdir build && cd build
-cmake .. -G Ninja && ninja && cmake --install . --prefix /ucrt64   # -> C:\msys64\ucrt64\bin\uxplay.exe
+cmake .. -G Ninja && ninja && cmake --install . --prefix $HOME/../../ucrt64   # -> C:\msys64\ucrt64\bin\uxplay.exe
 ```
 - **Découverte (Bonjour/mDNS)** : UxPlay 1.74 contient son propre mDNS (expérimental), rien d'autre à installer. Avec une version plus ancienne (ou `cmake -DUSE_DNS_SD=1`), installe d'abord le **Bonjour SDK for Windows** (`C:\Program Files\Bonjour SDK`) et le service Bonjour (fourni avec iTunes / Appareils Apple).
 - CastApp cherche `uxplay.exe` dans : variable `CASTAPP_UXPLAY`, `resources\uxplay\` à côté de l'app, `C:\msys64\ucrt64\bin`, `C:\msys64\mingw64\bin`, puis le `PATH`. Sinon le bouton reste grisé (« UxPlay introuvable » / « trop ancien »).
@@ -83,7 +83,7 @@ cmake .. -G Ninja && ninja && cmake --install . --prefix /ucrt64   # -> C:\msys6
   ```
   Ports : mDNS UDP 5353 et, pour CastApp-*k*, TCP+UDP `7200+10(k-1)` à `+2` (7200-7202, 7210-7212, …). Le PC doit être en profil réseau **Privé**, et le Wi-Fi sans « isolation des clients ».
 
-**Comment ça marche** : chaque instance est lancée avec `-n CastApp-k -nh -m <ID unique> -p <ports> -pin <code> -reg/-key <fichiers du dossier de données> -a -d 1 -vrtp "config-interval=-1 ! udpsink host=127.0.0.1 port=<port local>"`. UxPlay déchiffre le flux et l'envoie en RTP H.264 au hub (`hub/src/airplay.js`), qui reconstitue les images (RFC 6184) et les envoie au dashboard comme pour l'app. Les logs d'UxPlay donnent le nom de l'iPhone (`connection request from …`) et la fin de connexion (`Open connections: 0`).
+**Comment ça marche** : chaque instance est lancée avec `-n CastApp-k -nh -m <ID unique> -p <ports> -pin <code> -reg/-key <fichiers du dossier de données> -a -vrtp "config-interval=-1 ! udpsink host=127.0.0.1 port=<port local>"`. UxPlay déchiffre le flux et l'envoie en RTP H.264 au hub (`hub/src/airplay.js`), qui reconstitue les images (RFC 6184) et les envoie au dashboard comme pour l'app. Les logs d'UxPlay donnent le nom de l'iPhone (`connection request from …`) ; la fin de la recopie est détectée quand le processus UxPlay n'a plus de connexion TCP établie (vérifié toutes les 3 s). Si UxPlay plante en boucle (port pris, plugin GStreamer manquant…), le récepteur s'arrête et l'erreur s'affiche dans l'onglet *iPhone sans app*.
 
 **Limites (honnêtes)**
 - **Non testé avec un vrai iPhone ni un vrai UxPlay** : seul le chemin RTP → tuile est testé (voir *Tests*). Les options et messages d'UxPlay ont été vérifiés dans son code source (v1.74), pas en exécution.
@@ -144,7 +144,7 @@ npm run test:airplay    # seulement la recopie AirPlay
 ```
 Le test lance le hub, 3 faux téléphones (ffmpeg → H.264 → WSS épinglé) et un dashboard Chromium, puis vérifie : 3 tuiles distinctes décodées, late-join, déconnexion, PIN erroné refusé, **mauvaise empreinte refusée**, **ws:// non chiffré refusé**, **verrouillage après 5 échecs**, dashboard inaccessible avec un Host étranger, lancement USB refusé depuis une autre page web, liaisons classées (wifi/usb/bluetooth), tuile d'ajout, **agrandir / réduire** un écran.
 
-`tools/airplay-test.js` (sans iPhone ni UxPlay) : ffmpeg paquetise du H.264 en RTP (NAL simples, STAP-A, FU-A) et l'envoie aux ports locaux des récepteurs AirPlay, comme UxPlay avec `-vrtp`. Vérifie : reconstitution des images, perte de paquet (attente de l'image clé suivante), rebouclage du numéro de séquence, activation refusée depuis une autre page web, tuile `ios-airplay` décodée avec le nom de l'iPhone, confirmation PC et refus, *Agrandir* + *Déconnecter*, fin de connexion (`Open connections: 0`), désactivation.
+`tools/airplay-test.js` (sans iPhone ni UxPlay) : ffmpeg paquetise du H.264 en RTP (NAL simples, STAP-A, FU-A) et l'envoie aux ports locaux des récepteurs AirPlay, comme UxPlay avec `-vrtp`. Vérifie : reconstitution des images, perte de paquet (attente de l'image clé suivante), rebouclage du numéro de séquence, activation refusée depuis une autre page web, tuile `ios-airplay` décodée avec le nom de l'iPhone, confirmation PC et refus, *Agrandir* + *Déconnecter*, fin de connexion, désactivation. Sous Windows, il lance aussi un **faux UxPlay** (`tools/fake-uxplay.js`, mêmes arguments et logs) pour vérifier : lancement, nom de l'iPhone lu dans les logs, *Déconnecter* → relance, fin de recopie détectée par les connexions TCP, arrêt + erreur affichée si UxPlay plante en boucle.
 
 ## Protocole
 

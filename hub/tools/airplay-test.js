@@ -133,7 +133,51 @@ function runDepack(pkts) {
   const off = await (await api('/api/airplay?on=0', new URL(hub.dashboardUrl).origin)).json();
   check('desactivation', off.ok && !off.airplay.enabled && hub.airplay.slots.length === 0);
 
-  await browser.close(); await hub.close();
+  await hub.close();
+
+  // ---------- 3) lancement reel d'un processus "UxPlay" (faux, tools/fake-uxplay.js) : arguments, logs par
+  // le tube stdout, Deconnecter = kill + relance, fin de recopie detectee par les connexions TCP (Windows),
+  // plantage en boucle -> erreur affichee. Get-NetTCPConnection n'existe que sous Windows.
+  if (process.platform === 'win32') {
+    const fake = require('path').join(__dirname, 'fake-uxplay.js');
+    const approvals3 = [];
+    process.env.FAKE_SECONDS = '7';
+    const hub3 = await createHub({
+      port: 18776, dashboardPort: 0, pin: '424242', usb: false, dataDir: `${os.tmpdir()}/castapp-airplay-test3-${process.pid}`,
+      airplay: { bin: process.execPath, binArgs: [fake], slots: 1, basePort: 17200, pollMs: 1000, enabled: true },
+      approve: async (info) => { approvals3.push(info.name); return true; },
+    });
+    await hub3.listen();
+    const st = hub3.airplay.status();
+    check('faux UxPlay detecte (version 1.74) et lance', st.available && st.version === '1.74' && st.receivers[0].running, JSON.stringify(st.receivers));
+    await page.goto(hub3.dashboardUrl);
+    const live = () => page.waitForFunction(() => [...window.__castapp.tiles.values()].some((x) => x.frames > 5), null, { timeout: 15000 }).then(() => true, () => false);
+    const live1 = await live();
+    const name1 = await page.evaluate(() => [...window.__castapp.tiles.values()].map((x) => x.el.dataset.name).join());
+    await page.click('.tile [data-act="kick"]', { force: true });
+    await sleep(300);
+    const kicked = await page.evaluate(() => window.__castapp.tiles.size);
+    const live2 = await live(); // UxPlay relance -> nouveau flux -> nouvelle confirmation
+    check('processus : nom depuis les logs, Deconnecter -> relance', live1 && name1 === 'Faux iPhone (CastApp-1)' && kicked === 0 && live2 && approvals3.length === 2,
+      `(${name1}, approbations ${approvals3.length})`);
+    const ended = await page.waitForFunction(() => window.__castapp.tiles.size === 0, null, { timeout: 15000 }).then(() => true, () => false);
+    check('fin de recopie (connexion TCP fermee) -> tuile retiree', ended);
+    await hub3.close();
+
+    process.env.FAKE_UXPLAY_CRASH = '1';
+    const hub4 = await createHub({
+      port: 18777, dashboardPort: 0, pin: '424242', usb: false, dataDir: `${os.tmpdir()}/castapp-airplay-test4-${process.pid}`,
+      airplay: { bin: process.execPath, binArgs: [fake], slots: 1, basePort: 17300, enabled: true }, approve: async () => true,
+    });
+    await hub4.listen();
+    await sleep(7000);
+    delete process.env.FAKE_UXPLAY_CRASH;
+    const err = hub4.airplay.status().receivers[0];
+    check('UxPlay qui plante en boucle -> arret + erreur visible', !err.running && /fake crash/.test(err.error || ''), JSON.stringify(err));
+    await hub4.close();
+  }
+
+  await browser.close();
   const ok = results.every(Boolean);
   console.log(ok ? 'RESULTAT AIRPLAY: OK' : 'RESULTAT AIRPLAY: ECHEC');
   process.exit(ok ? 0 : 1);

@@ -262,6 +262,8 @@ function renderAirPlay(a) {
   st.className = 'link ' + (a.enabled ? 'on' : 'off');
   st.textContent = !a.available ? `${a.error} : installe UxPlay ${a.minVersion}+ (voir README).`
     : a.enabled ? `Actif (UxPlay ${a.version}) : ${a.receivers.filter((r) => !r.busy).length} récepteur(s) libre(s)` : 'Désactivé : clique « Recopie AirPlay » en haut.';
+  const failed = (a.enabled ? a.receivers : []).filter((r) => r.error);
+  if (failed.length) { st.className = 'link off'; st.textContent = `UxPlay s'arrête en boucle (${failed.map((r) => r.name).join(', ')}) : ${failed[0].error}`; }
   $('apNames').replaceChildren(...(a.enabled ? a.receivers : []).map((r) => el('code', { textContent: r.name + (r.busy ? ' (occupé)' : '') })));
   $('apPin').textContent = a.enabled ? a.pin : '----';
 }
