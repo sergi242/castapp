@@ -47,7 +47,11 @@ class SampleHandler: RPBroadcastSampleHandler {
     private func handle(_ text: String) {
         guard let o = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], let t = o["type"] as? String else { return }
         switch t {
-        case "accepted": accepted = true; encoder.requestKeyFrame()
+        case "accepted":
+            if let pr = o["profile"] as? [String: Any] {
+                encoder.configure(maxSize: (pr["maxSize"] as? Int) ?? 1280, bitrate: (pr["bitrate"] as? Int) ?? 4_000_000, fps: (pr["fps"] as? Int) ?? 30)
+            }
+            accepted = true; encoder.requestKeyFrame()
         case "keyframe": encoder.requestKeyFrame()
         case "rejected":
             finishBroadcastWithError(NSError(domain: "CastApp", code: 4, userInfo: [NSLocalizedDescriptionKey: (o["reason"] as? String) ?? "Refuse"]))

@@ -50,10 +50,47 @@ jobs:
 
   ios:
     runs-on: macos-latest
+    env:
+      # Secrets du depot (Settings > Secrets and variables > Actions). Sans eux : simple compilation sans signature.
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      CASTAPP_BUNDLE_ID: ${{ vars.CASTAPP_BUNDLE_ID || 'app.castapp.ios' }}
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen
       - working-directory: ios
+        run: xcodegen generate
+
+      - name: Build (sans signature)
+        if: env.ASC_KEY_P8 == ''
+        working-directory: ios
+        run: xcodebuild -project CastApp.xcodeproj -scheme CastApp -sdk iphoneos -configuration Debug CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CASTAPP_BUNDLE_ID="$CASTAPP_BUNDLE_ID" build
+
+      - name: Archive signee + envoi TestFlight
+        if: env.ASC_KEY_P8 != ''
+        working-directory: ios
         run: |
-          xcodegen generate
-          xcodebuild -project CastApp.xcodeproj -scheme CastApp -sdk iphoneos -configuration Debug CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$KEY"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          xcodebuild -project CastApp.xcodeproj -scheme CastApp -sdk iphoneos -configuration Release \
+            -archivePath "$RUNNER_TEMP/CastApp.xcarchive" "${AUTH[@]}" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CASTAPP_BUNDLE_ID="$CASTAPP_BUNDLE_ID" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            archive
+          test -d "$RUNNER_TEMP/CastApp.xcarchive/Products/Applications/CastApp.app/PlugIns/CastBroadcast.appex"
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/CastApp.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" "${AUTH[@]}"
+          rm -f "$KEY"

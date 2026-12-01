@@ -7,7 +7,8 @@ struct Pairing: Codable, Equatable {
     var fingerprint: String   // SHA-256 hex du certificat du PC
     var pin: String
 
-    static let appGroup = "group.app.castapp"
+    /// App Group commun a l'app et a l'extension : lu dans Info.plist (group.<bundle id>, voir project.yml).
+    static let appGroup = (Bundle.main.object(forInfoDictionaryKey: "CastAppGroup") as? String) ?? "group.app.castapp"
     private static let key = "pairing"
 
     /// castapp://pair?h=ip1,ip2&p=8765&fp=<hex64>&pin=123456

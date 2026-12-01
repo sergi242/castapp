@@ -25,7 +25,7 @@ Trois applications :
 2. Clique **« Connecter un appareil »** (ou la tuile **« + Ajouter un écran »**) : un QR code s'affiche, avec 3 onglets **Wi-Fi / USB / Bluetooth**.
 3. **Téléphone** (Android) : choisis la liaison **Wi-Fi**, **USB (câble)** ou **Bluetooth**, suis les étapes affichées, puis **« Scanner le QR code du PC »** dans l'app.
    - Android : « Démarrer le partage », accepte la capture.
-   - iPhone : scanne le QR avec l'appareil photo, puis bouton de diffusion → « CastApp » → « Démarrer la diffusion ».
+   - iPhone : scanne le QR avec l'appareil photo, puis bouton de diffusion → « CastApp » → « Démarrer la diffusion ». L'iPhone suit aussi le débit de la liaison (Wi-Fi / USB / Bluetooth).
 4. Sur le PC, clique « Autoriser » (la fenêtre indique la liaison). L'écran apparaît.
 
 ### Liaisons
@@ -55,7 +55,28 @@ Saisie manuelle possible dans l'app (« Le scan ne marche pas ? ») : adresse, c
 Onglet **Actions** du dépôt → dernier run vert → *Artifacts* :
 - `castapp-windows` : installeur `.exe` + `.zip`
 - `castapp-android-apk` : `app-debug.apk` (à installer en autorisant les sources inconnues ; ou `adb install`)
-- iOS : la CI vérifie que ça compile (sans signature). **Pour l'installer sur un iPhone il faut un Mac + Xcode** : voir ci-dessous.
+- iOS : sans secrets Apple, la CI vérifie seulement que ça compile. **Avec un compte Apple Developer payant**, elle signe et envoie l'app sur **TestFlight** à chaque push (aucun Mac nécessaire) : voir ci-dessous.
+
+### iPhone via TestFlight (compte développeur payant, sans Mac)
+
+À faire une seule fois :
+0. **Enregistre ton iPhone** (sinon la signature échoue : « no devices ») : branche-le au PC, ouvre **Appareils Apple** (ou iTunes), clique sur le numéro de série jusqu'à voir l'**UDID**, copie-le, puis developer.apple.com → *Certificates, IDs & Profiles → Devices → +*.
+1. **Identifiant** : choisis un identifiant unique, ex. `com.tonnom.castapp`. Sur GitHub : *Settings → Secrets and variables → Actions → Variables* → `CASTAPP_BUNDLE_ID` = cet identifiant (sinon `app.castapp.ios`, probablement déjà pris). L'extension sera `<id>.broadcast` et l'App Group `group.<id>`.
+2. **Clé API** : [App Store Connect](https://appstoreconnect.apple.com) → *Utilisateurs et accès → Intégrations → Clés API App Store Connect* → nouvelle clé, accès **Admin** (nécessaire pour la signature gérée par Apple). Télécharge le `.p8` (une seule fois possible).
+3. **Secrets GitHub** (*Secrets* → *New repository secret*) :
+   - `APPLE_TEAM_ID` : ton Team ID (developer.apple.com → *Membership*)
+   - `ASC_KEY_ID` : Key ID de la clé
+   - `ASC_ISSUER_ID` : Issuer ID (en haut de la page des clés)
+   - `ASC_KEY_P8` : tout le contenu du fichier `.p8` (lignes BEGIN/END comprises)
+4. **Fiche de l'app** : lance une 1re fois la CI (*Actions → build → Run workflow*). L'archive enregistre les identifiants et l'App Group chez Apple ; l'envoi échoue tant que la fiche n'existe pas. Crée-la : App Store Connect → *Apps → + → Nouvelle app*, iOS, nom `CastApp` (ou autre si pris), identifiant de lot = ton `CASTAPP_BUNDLE_ID`. Relance la CI.
+5. **TestFlight** : dans la fiche → onglet *TestFlight* → ajoute-toi comme testeur interne. Sur l'iPhone, installe l'app **TestFlight**, accepte l'invitation, installe CastApp. Chaque push sur GitHub crée un nouveau build (valable 90 jours).
+
+Sur l'iPhone ensuite : scanne le QR du PC avec l'**appareil photo** → « Ouvrir dans CastApp » → **autorise l'accès au réseau local** (sinon le PC est introuvable ; modifiable dans *Réglages → CastApp*) → bouton de diffusion → *CastApp* → *Démarrer la diffusion*.
+
+Liaisons iPhone :
+- **Wi-Fi** : même réseau.
+- **USB** : câble + *Réglages → Partage de connexion* activé ; sur le PC, installe l'app **Appareils Apple** (Microsoft Store) ou iTunes pour le pilote. Puis scan du QR (pas d'équivalent à `adb reverse` sur iPhone).
+- **Bluetooth** : *Partage de connexion* activé, iPhone associé au PC, puis *Se connecter via → Point d'accès* sur le PC. Qualité réduite.
 
 ### Compiler en local
 
@@ -69,7 +90,7 @@ npm run dist                                  # fabriquer l'exe (sur Windows)
 # iOS (Mac) : brew install xcodegen && cd ios && xcodegen generate && open CastApp.xcodeproj
 ```
 
-**iOS — signature** : dans `ios/project.yml`, décommente `DEVELOPMENT_TEAM` avec ton Team ID, puis dans Xcode active la capability **App Groups** (`group.app.castapp`) sur les 2 cibles (CastApp et CastBroadcast). Les App Groups et l'extension de diffusion fonctionnent avec un compte Apple gratuit mais l'app expire au bout de 7 jours (compte payant = 1 an). Si l'identifiant `app.castapp.ios` est pris, change-le partout (project.yml + `preferredExtension` dans `CastAppApp.swift`).
+**iOS sur Mac (optionnel)** : dans `ios/project.yml`, renseigne `DEVELOPMENT_TEAM` et `CASTAPP_BUNDLE_ID` (un seul endroit : l'extension, l'App Group et le bouton de diffusion en dérivent), puis `xcodegen generate` et lance depuis Xcode.
 
 ## Tests sans téléphone
 

@@ -11,12 +11,13 @@ final class PinnedWebSocket: NSObject, URLSessionDelegate, URLSessionWebSocketDe
     var onClose: (() -> Void)?
     private(set) var pendingBytes = 0
     private let lock = NSLock()
+    private var opened = false
 
     init(fingerprint: String) {
         self.fingerprint = fingerprint
         super.init()
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 5
+        cfg.timeoutIntervalForRequest = 60   // attente de donnees entrantes ; le ping (20 s) l'entretient
         session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     }
 
@@ -25,6 +26,28 @@ final class PinnedWebSocket: NSObject, URLSessionDelegate, URLSessionWebSocketDe
         task = session.webSocketTask(with: url)
         task?.resume()
         receive()
+        // adresse injoignable : on abandonne vite pour essayer la suivante
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self = self else { return }
+            self.lock.lock(); let ok = self.opened; self.lock.unlock()
+            if !ok { self.task?.cancel(with: .goingAway, reason: nil) }
+        }
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+        lock.lock(); opened = true; lock.unlock()
+        schedulePing()
+    }
+
+    /// Le PC n'envoie presque rien apres "accepted" : un ping toutes les 20 s garde la connexion
+    /// vivante (le pong compte comme donnee recue) et detecte un PC disparu.
+    private func schedulePing() {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self = self, let t = self.task, t.state == .running else { return }
+            t.sendPing { [weak self] err in
+                if err != nil { self?.task?.cancel(with: .goingAway, reason: nil) } else { self?.schedulePing() }
+            }
+        }
     }
 
     func sendText(_ s: String) { task?.send(.string(s)) { _ in } }

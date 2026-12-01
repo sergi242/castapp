@@ -1,5 +1,6 @@
 import SwiftUI
 import ReplayKit
+import Network
 
 @main
 struct CastAppApp: App {
@@ -26,13 +27,21 @@ struct ContentView: View {
             Divider()
             Text("Ensuite, appuie ci-dessous puis « Démarrer la diffusion ».").font(.footnote)
             BroadcastPicker().frame(width: 64, height: 64)
+            Divider()
+            DisclosureGroup("Liaisons possibles") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("• Wi-Fi : iPhone et PC sur le même réseau.")
+                    Text("• USB : câble + Réglages › Partage de connexion activé. Sur le PC, l'app « Appareils Apple » (ou iTunes) doit être installée. Puis scanne le QR.")
+                    Text("• Bluetooth : Partage de connexion activé, iPhone associé au PC, puis sur le PC : Se connecter via › Point d'accès. Qualité réduite.")
+                }.font(.footnote).foregroundColor(.secondary)
+            }
             Spacer()
         }
         .padding()
         .onAppear(perform: loadPairing)
         .onOpenURL { url in
             if let p = Pairing(url: url) {
-                p.save(); apply(p); status = "Appairage reçu ✓ Lance la diffusion."
+                p.save(); apply(p); requestLocalNetwork(p); status = "Appairage reçu ✓ Lance la diffusion."
             }
         }
     }
@@ -43,8 +52,23 @@ struct ContentView: View {
         let h = hosts.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let fp = fingerprint.lowercased()
         guard !h.isEmpty, fp.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { status = "Adresse ou empreinte invalide"; return }
-        Pairing(hosts: h, port: port, fingerprint: fp, pin: pin).save()
+        let p = Pairing(hosts: h, port: port, fingerprint: fp, pin: pin)
+        p.save(); requestLocalNetwork(p)
         status = "Appairage enregistré ✓"
+    }
+}
+
+/// iOS 14+ : l'autorisation « reseau local » est demandee par l'app, pas par l'extension.
+/// Simple ouverture TCP vers le PC (sans TLS ni PIN) pour declencher la demande avant la diffusion.
+func requestLocalNetwork(_ p: Pairing) {
+    for h in p.hosts {
+        guard let port = NWEndpoint.Port(rawValue: UInt16(clamping: p.port)) else { continue }
+        let c = NWConnection(host: NWEndpoint.Host(h), port: port, using: .tcp)
+        c.stateUpdateHandler = { st in
+            switch st { case .ready, .failed, .cancelled: c.cancel(); default: break }
+        }
+        c.start(queue: .global())
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { c.cancel() }
     }
 }
 
@@ -52,7 +76,7 @@ struct ContentView: View {
 struct BroadcastPicker: UIViewRepresentable {
     func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
         let v = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 64, height: 64))
-        v.preferredExtension = "app.castapp.ios.broadcast"
+        v.preferredExtension = (Bundle.main.bundleIdentifier ?? "app.castapp.ios") + ".broadcast"
         v.showsMicrophoneButton = false
         return v
     }

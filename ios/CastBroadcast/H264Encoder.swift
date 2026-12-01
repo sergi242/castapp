@@ -12,11 +12,23 @@ final class H264Encoder {
     private var forceKey = false
     private let startCode: [UInt8] = [0, 0, 0, 1]
 
+    private var maxSize = 1280
+    private var bitrate = 4_000_000
+    private var fps = 30
+    private var lastPts = CMTime.invalid
+
     func requestKeyFrame() { forceKey = true }
 
-    /// grand cote <= 1280 : l'extension est limitee a ~50 Mo de memoire
+    /// Profil envoye par le PC selon la liaison (wifi / usb / bluetooth). 1920 max : l'extension a ~50 Mo de memoire.
+    func configure(maxSize: Int, bitrate: Int, fps: Int) {
+        self.maxSize = min(max(maxSize, 320), 1920)
+        self.bitrate = min(max(bitrate, 200_000), 20_000_000)
+        self.fps = min(max(fps, 5), 60)
+        width = 0; height = 0   // force la recreation de la session au prochain frame
+    }
+
     private func targetSize(_ w: Int, _ h: Int) -> (Int, Int) {
-        let s = min(1.0, 1280.0 / Double(max(w, h)))
+        let s = min(1.0, Double(maxSize) / Double(max(w, h)))
         return ((Int(Double(w) * s) / 16) * 16, (Int(Double(h) * s) / 16) * 16)
     }
 
@@ -31,8 +43,8 @@ final class H264Encoder {
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)
         set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse)   // pas de B-frames
-        set(kVTCompressionPropertyKey_AverageBitRate, 4_000_000 as CFNumber)
-        set(kVTCompressionPropertyKey_ExpectedFrameRate, 30 as CFNumber)
+        set(kVTCompressionPropertyKey_AverageBitRate, bitrate as CFNumber)
+        set(kVTCompressionPropertyKey_ExpectedFrameRate, fps as CFNumber)
         set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 2 as CFNumber)
         VTCompressionSessionPrepareToEncodeFrames(sess)
         session = sess; width = w; height = h
@@ -43,6 +55,9 @@ final class H264Encoder {
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         if session == nil || w != width || h != height { makeSession(w, h) }
         guard let sess = session else { return }
+        // limite la cadence au profil (ReplayKit peut livrer jusqu'a 60 i/s)
+        if !forceKey, lastPts.isValid, CMTimeGetSeconds(CMTimeSubtract(pts, lastPts)) < 0.9 / Double(fps) { return }
+        lastPts = pts
         var props: CFDictionary? = nil
         if forceKey { props = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary; forceKey = false }
         VTCompressionSessionEncodeFrame(sess, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid,
