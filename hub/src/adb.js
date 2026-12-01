@@ -40,12 +40,17 @@ function createUsbManager({ port, pairUri, interval = 3000 }) {
   const adb = findAdb();
   const devices = new Map(); // serial -> { serial, model, state, reversed }
   let timer = null, busy = false;
+  // un autre logiciel (AirDroid, Android Studio, scrcpy...) avec une autre version d'adb redemarre le
+  // serveur adb en boucle et efface le tunnel : on le signale dans le dashboard
+  let conflict = null, conflictAt = 0;
 
   async function poll() {
     if (!adb || busy) return;
     busy = true;
     try {
       const r = await run(adb, ['devices', '-l']);
+      if (/doesn't match this client|server version .* doesn't match/i.test(r.err + r.out)) { conflict = "Un autre logiciel utilise une autre version d'adb (AirDroid, Android Studio, scrcpy…) : ferme-le, il coupe le tunnel USB."; conflictAt = Date.now(); }
+      else if (Date.now() - conflictAt > 60000) conflict = null;
       const seen = new Set();
       for (const line of r.out.split(/\r?\n/).slice(1)) {
         const m = line.trim().match(/^(\S+)\s+(device|unauthorized|offline|no permissions)\b(.*)$/);
@@ -58,6 +63,11 @@ function createUsbManager({ port, pairUri, interval = 3000 }) {
         d.model = model;
         if (d.state !== state) { d.state = state; d.reversed = false; }
         devices.set(serial, d);
+        if (state === 'device' && d.reversed) {
+          // le tunnel disparait si le serveur adb a redemarre : on verifie et on le recree
+          const ls = await run(adb, ['-s', serial, 'reverse', '--list']);
+          if (ls.ok && !ls.out.includes(`tcp:${port}`)) d.reversed = false;
+        }
         if (state === 'device' && !d.reversed) {
           const rv = await run(adb, ['-s', serial, 'reverse', `tcp:${port}`, `tcp:${port}`]);
           d.reversed = rv.ok;
@@ -72,6 +82,7 @@ function createUsbManager({ port, pairUri, interval = 3000 }) {
     adbPath: adb,
     start() { if (adb && !timer) { poll(); timer = setInterval(poll, interval); } },
     stop() { clearInterval(timer); timer = null; },
+    get conflict() { return conflict; },
     list: () => [...devices.values()].map(({ serial, model, state, reversed }) => ({ serial, model, state, reversed })),
     /** Ouvre CastApp sur le telephone, deja appaire via le tunnel USB. */
     async launch(serial) {

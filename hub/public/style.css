@@ -106,3 +106,4 @@ body.share { overflow:auto; }
 .hub small { color:var(--muted); font:12px ui-monospace, monospace; }
 .hub[aria-pressed="true"] { border-color:var(--accent); }
 h3 .small { margin:0 0 0 8px; vertical-align:middle; }
+.devs li.warn { color:var(--bad); }

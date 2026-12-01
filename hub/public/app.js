@@ -296,6 +296,7 @@ function renderUsb(usb) {
   const ul = $('usbList');
   ul.replaceChildren();
   if (!usb.available) { ul.append(el('li', {}, el('span', { textContent: 'adb introuvable : installe Android SDK Platform-Tools (ou définis CASTAPP_ADB).' }))); return; }
+  if (usb.conflict) ul.append(el('li', { className: 'warn' }, el('span', { textContent: '⚠ ' + usb.conflict })));
   if (!usb.devices.length) { ul.append(el('li', {}, el('span', { textContent: 'Aucun téléphone branché avec le débogage USB.' }))); return; }
   for (const d of usb.devices) {
     const state = d.state === 'device' ? (d.reversed ? 'tunnel USB prêt' : 'préparation…')

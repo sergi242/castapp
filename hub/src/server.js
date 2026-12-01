@@ -80,7 +80,7 @@ async function createHub(opts = {}) {
       const qr = await QRCode.toDataURL(qrText, { margin: 1, width: 240 });
       return json(200, {
         pin, port, ips, links: ls, qr, qrText, fingerprint: tls.fingerprint, hostname: os.hostname(),
-        usb: { available: !!usb?.available, devices: usb ? usb.list() : [] },
+        usb: { available: !!usb?.available, devices: usb ? usb.list() : [], conflict: usb?.conflict || null },
         airplay: airplay.status(),
         discovery: { enabled: discoveryEnabled, active: discoveryActive, code: verifyCode(tls.fingerprint) },
       });
