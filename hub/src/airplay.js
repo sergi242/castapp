@@ -133,6 +133,8 @@ function uxplayVersion(bin, pre = []) {
   const m = /UxPlay version ([\d.]+)/i.exec(`${r.stdout || ''}${r.stderr || ''}`);
   return m ? m[1] : null;
 }
+const GOP_MAX_BYTES = 64 * 1024 * 1024;
+const newGop = () => ({ cfg: null, frames: [], bytes: 0, overflow: false });
 const versionOk = (v) => { if (!v) return false; const [a, b] = v.split('.').map(Number); return a > 1 || (a === 1 && b >= 73); };
 
 /**
@@ -190,7 +192,7 @@ function createAirPlay(hub, opts = {}) {
   function makeSlot(k) {
     const slot = {
       k, name: `${prefix}-${k}`, port: 0, udp: null, proc: null, state: 'idle', session: null,
-      blockedSsrc: null, gen: 0, client: null, pendingCfg: null, pendingKey: null, idleTimer: null, restartTimer: null,
+      blockedSsrc: null, gen: 0, client: null, gop: newGop(), idleTimer: null, restartTimer: null,
       lines: [], exits: [], failed: null, noConn: 0,
     };
     slot.depack = new H264Depacketizer((au) => onAU(slot, au));
@@ -202,7 +204,7 @@ function createAirPlay(hub, opts = {}) {
     slot.gen++;
     if (slot.session) log(`${slot.name}: fin (${why})`);
     if (slot.session) hub.removeSession(slot.session);
-    slot.session = null; slot.state = 'idle'; slot.pendingCfg = slot.pendingKey = null; slot.noConn = 0;
+    slot.session = null; slot.state = 'idle'; slot.gop = newGop(); slot.noConn = 0;
     slot.depack.reset();
   }
 
@@ -218,18 +220,32 @@ function createAirPlay(hub, opts = {}) {
     slot.idleTimer = setTimeout(() => endSession(slot, 'inactif'), idleMs);
   }
 
+  // L'iPhone n'envoie qu'UNE image cle (IDR) au debut de la recopie, puis uniquement des images P :
+  // pour qu'un decodeur qui demarre plus tard (apres "Autoriser", nouveau dashboard, erreur de decodage)
+  // ait une image correcte, on garde TOUTES les images depuis le dernier IDR (plafond GOP_MAX_BYTES).
+  function cacheAU(gop, au) {
+    if (au.config) gop.cfg = au.config;
+    if (!au.frame) return;
+    if (au.key) { gop.frames = [{ flags: FLAG_KEY, data: au.frame }]; gop.bytes = au.frame.length; gop.overflow = false; return; }
+    if (!gop.frames.length || gop.overflow) return;
+    gop.frames.push({ flags: 0, data: au.frame }); gop.bytes += au.frame.length;
+    if (gop.bytes > GOP_MAX_BYTES) { gop.overflow = true; gop.frames = []; gop.bytes = 0; log("cache d'images plein : un nouveau dashboard verra une image degradee jusqu'a la prochaine image cle"); }
+  }
+  function replayGop(gop, send) {
+    if (gop.cfg) send(FLAG_CONFIG, gop.cfg);
+    for (const f of gop.frames) send(f.flags, f.data);
+  }
+
   async function onAU(slot, au) {
     if (au.ssrc === slot.blockedSsrc) return;
     armIdle(slot);
+    cacheAU(slot.gop, au);
     if (slot.state === 'live') {
       if (au.config) hub.pushFrame(slot.session, FLAG_CONFIG, au.config);
       if (au.frame) hub.pushFrame(slot.session, au.key ? FLAG_KEY : 0, au.frame);
       return;
     }
-    // avant l'autorisation : on garde les derniers SPS/PPS et IDR pour afficher tout de suite apres
-    if (au.config) slot.pendingCfg = au.config;
-    if (au.frame && au.key) slot.pendingKey = au.frame;
-    if (slot.state !== 'idle' || !slot.pendingCfg) return;
+    if (slot.state !== 'idle' || !slot.gop.cfg) return;
     slot.state = 'pending';
     const gen = slot.gen;
     const info = {
@@ -243,13 +259,13 @@ function createAirPlay(hub, opts = {}) {
     if (!ok || !hub.canAddSession()) { drop(slot, 'refuse'); return; }
     slot.state = 'live';
     slot.session = hub.addSession(info, {
-      requestKeyframe: () => false, // impossible de demander un IDR a l'iPhone (le hub renvoie le dernier en cache)
+      requestKeyframe: () => false, // impossible de demander un IDR a l'iPhone
+      replay: (send) => replayGop(slot.gop, send), // dashboard ouvert en cours de route / erreur de decodage
       kick: () => drop(slot, 'deconnecte depuis le dashboard'),
     });
-    log(`${slot.name}: ${info.name} affiche (tuile ${slot.session.id})`);
-    if (slot.pendingCfg) hub.pushFrame(slot.session, FLAG_CONFIG, slot.pendingCfg);
-    if (slot.pendingKey) hub.pushFrame(slot.session, FLAG_KEY, slot.pendingKey);
-    slot.pendingCfg = slot.pendingKey = null;
+    log(`${slot.name}: ${info.name} affiche (tuile ${slot.session.id}, ${slot.gop.frames.length} images en attente)`);
+    // tout ce qui est arrive pendant la confirmation (IDR + images P suivantes), dans l'ordre
+    replayGop(slot.gop, (flags, data) => hub.pushFrame(slot.session, flags, data));
   }
 
   // Lignes de log UxPlay (stdout, non bufferise sous Windows sans -d) : qui se connecte, et perte de connexion.

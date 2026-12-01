@@ -62,7 +62,9 @@ if ($AirPlay) {
           'mingw-w64-ucrt-x86_64-gst-plugins-bad mingw-w64-ucrt-x86_64-gst-libav'
   & $bash -lc "pacman -S --needed --noconfirm $pkgs"
   if ($LASTEXITCODE -ne 0) { throw 'pacman a echoue (relance le script).' }
-  & $bash -lc 'set -e; cd ~; if [ -d UxPlay ]; then git -C UxPlay pull; else git clone https://github.com/FDH2/UxPlay; fi; mkdir -p UxPlay/build; cd UxPlay/build; cmake .. -G Ninja; ninja; cmake --install . --prefix $HOME/../../ucrt64'
+  # meme version que la CI + correctif du plantage apres l'appairage par code (-pin)
+  $patch = (Join-Path $dir 'hub\tools\uxplay-pin-digest-fix.patch') -replace '\\','/'
+  & $bash -lc "set -e; cd ~; if [ ! -d UxPlay ]; then git clone https://github.com/FDH2/UxPlay; fi; cd UxPlay; git fetch origin; git checkout -f dcbeb072d537521037d9a3f99e9ce00cf0a93b71; git apply --ignore-whitespace '$patch'; mkdir -p build; cd build; cmake .. -G Ninja; ninja; cmake --install . --prefix `$HOME/../../ucrt64"
   if ($LASTEXITCODE -ne 0) { throw 'Compilation UxPlay echouee (voir https://github.com/FDH2/UxPlay#building-uxplay-on-microsoft-windows-using-msys2-with-the-mingw-64-compiler).' }
   $ux = Join-Path $msys 'ucrt64\bin\uxplay.exe'
   & $ux -v

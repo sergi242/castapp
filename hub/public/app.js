@@ -195,7 +195,9 @@ function onFrame(t, flags, data) {
   const isKey = !!(flags & FLAG_KEY);
   if (isKey) t.gotKey = true;
   if (!t.gotKey) return;
-  if (t.decoder.decodeQueueSize > 30 && !isKey) return; // on lache les images si le decodeur est en retard
+  // on lache les images si le decodeur est en retard... sauf en AirPlay : l'iPhone n'envoie qu'une image cle,
+  // toute image P perdue abimerait l'affichage (vert, bavures) jusqu'a la fin de la recopie
+  if (t.decoder.decodeQueueSize > 30 && !isKey && t.el.dataset.platform !== 'ios-airplay') return;
   t.ts += 33333;
   try {
     t.decoder.decode(new EncodedVideoChunk({

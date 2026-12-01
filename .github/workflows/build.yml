@@ -58,6 +58,8 @@ jobs:
         run: |
           git clone https://github.com/FDH2/UxPlay uxplay-src
           git -C uxplay-src checkout dcbeb072d537521037d9a3f99e9ce00cf0a93b71
+          # correctif : en mode -pin, UxPlay 1.74 plante (strlen(NULL)) juste apres l'appairage par code
+          git -C uxplay-src apply --ignore-whitespace ../hub/tools/uxplay-pin-digest-fix.patch
           cmake -S uxplay-src -B uxplay-src/build -G Ninja
           ninja -C uxplay-src/build
           cp uxplay-src/build/uxplay.exe /ucrt64/bin/

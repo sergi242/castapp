@@ -16,10 +16,10 @@ const results = [];
 const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${extra ? ' ' + extra : ''}`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function ffmpegRtp(port, { size = '720x1280', source = 'testsrc2', seconds = 0 } = {}) {
+function ffmpegRtp(port, { size = '720x1280', source = 'testsrc2', seconds = 0, gop = 30 } = {}) {
   const args = ['-loglevel', 'error', '-re', '-f', 'lavfi', '-i', `${source}=size=${size}:rate=30`,
     '-c:v', 'libx264', '-profile:v', 'baseline', '-pix_fmt', 'yuv420p', '-tune', 'zerolatency', '-preset', 'ultrafast',
-    '-g', '30', '-x264-params', 'repeat-headers=1', // SPS/PPS dans le flux (comme config-interval=-1)
+    '-g', String(gop), '-x264-params', 'repeat-headers=1', // SPS/PPS dans le flux (comme config-interval=-1)
     ...(seconds ? ['-t', String(seconds)] : []),
     '-f', 'rtp', '-payload_type', '96', `rtp://127.0.0.1:${port}?pkt_size=1200`];
   return spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'inherit'] });
@@ -134,6 +134,37 @@ function runDepack(pkts) {
   check('desactivation', off.ok && !off.airplay.enabled && hub.airplay.slots.length === 0);
 
   await hub.close();
+
+  // ---------- 2b) comme un vrai iPhone : UNE seule image cle puis des images P, et "Autoriser" clique 2,5 s
+  // plus tard. Toutes les images recues pendant l'attente doivent etre transmises (sinon image verte/baveuse),
+  // et un dashboard ouvert en cours de route doit recevoir IDR + toutes les images P depuis.
+  {
+    const WS = require('ws');
+    const hub5 = await createHub({
+      port: 18778, dashboardPort: 0, pin: '424242', usb: false, dataDir: `${os.tmpdir()}/castapp-airplay-test5-${process.pid}`,
+      airplay: { spawn: false, slots: 1, enabled: true },
+      approve: () => new Promise((r) => setTimeout(() => r(true), 2500)),
+    });
+    await hub5.listen();
+    const view = (url) => new Promise((resolve) => {
+      const v = new WS(url.replace('http', 'ws') + 'view');
+      const st = { msgs: 0, keys: 0, firstBurst: 0, t0: 0 };
+      v.on('message', (m, bin) => { if (!bin) return; st.msgs++; if (m[4] & 2) st.keys++; });
+      v.on('open', () => resolve({ v, st }));
+    });
+    const a = await view(hub5.dashboardUrl);
+    const ff = ffmpegRtp(hub5.airplay.slots[0].port, { size: '480x854', gop: 100000 });
+    await sleep(4000);
+    const afterApprove = a.st.msgs;
+    const b = await view(hub5.dashboardUrl); // dashboard ouvert en cours de route
+    await sleep(300);
+    const lateJoin = b.st.msgs;
+    ff.kill();
+    // ~30 i/s : 2,5 s d'attente => ~75 images ; apres 4 s => ~120 images au total
+    check("IDR unique + autorisation lente : images de l'attente transmises", afterApprove >= 90 && a.st.keys === 1, `(${afterApprove} messages, ${a.st.keys} IDR)`);
+    check('dashboard ouvert en cours de route : IDR + images P rejouees', lateJoin >= 90 && b.st.keys === 1, `(${lateJoin} messages)`);
+    a.v.close(); b.v.close(); await hub5.close();
+  }
 
   // ---------- 3) lancement reel d'un processus "UxPlay" (faux, tools/fake-uxplay.js) : arguments, logs par
   // le tube stdout, Deconnecter = kill + relance, fin de recopie detectee par les connexions TCP (Windows),

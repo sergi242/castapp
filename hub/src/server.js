@@ -128,8 +128,9 @@ async function createHub(opts = {}) {
 
   // ---- sessions generiques (WSS /ingest ou AirPlay) : meme tuile, meme diffusion aux dashboards
   const canAddSession = () => sessions.size < MAX_SESSIONS;
-  function addSession(info, { requestKeyframe = () => false, kick = () => {} } = {}) {
-    const session = { id: nextId++, ...info, rotation: info.rotation || 0, config: null, key: null, requestKeyframe, kick };
+  // replay(send) : la source rejoue elle-meme ses images en cache (AirPlay : IDR + images P depuis)
+  function addSession(info, { requestKeyframe = () => false, kick = () => {}, replay = null } = {}) {
+    const session = { id: nextId++, ...info, rotation: info.rotation || 0, config: null, key: null, requestKeyframe, kick, replay };
     sessions.set(session.id, session);
     sendViewers({ type: 'add', session: publicInfo(session) });
     if (programId === null) setProgram(session.id); // 1re source = ecran principal par defaut
@@ -166,6 +167,7 @@ async function createHub(opts = {}) {
     ws.send(JSON.stringify({ type: 'sessions', list: [...sessions.values()].map(publicInfo) }));
     ws.send(JSON.stringify({ type: 'program', id: programId }));
     for (const s of sessions.values()) { // late-join
+      if (s.replay) { s.replay((flags, data) => sendBin(ws, s.id, flags, data)); continue; }
       if (s.config) sendBin(ws, s.id, FLAG_CONFIG, s.config);
       if (s.key) sendBin(ws, s.id, FLAG_KEY, s.key);
       s.requestKeyframe();
@@ -178,8 +180,9 @@ async function createHub(opts = {}) {
         const s = sessions.get(msg.id);
         if (!s) return;
         if (msg.type === 'need-keyframe') {
-          // AirPlay : impossible de demander une image cle a l'iPhone -> on renvoie la derniere en cache
-          if (!s.requestKeyframe()) { if (s.config) sendBin(ws, s.id, FLAG_CONFIG, s.config); if (s.key) sendBin(ws, s.id, FLAG_KEY, s.key); }
+          // AirPlay : impossible de demander une image cle a l'iPhone -> on rejoue les images en cache
+          if (s.replay) s.replay((flags, data) => sendBin(ws, s.id, flags, data));
+          else if (!s.requestKeyframe()) { if (s.config) sendBin(ws, s.id, FLAG_CONFIG, s.config); if (s.key) sendBin(ws, s.id, FLAG_KEY, s.key); }
         } else if (msg.type === 'kick') s.kick();
       } catch { /* ignore */ }
     });
