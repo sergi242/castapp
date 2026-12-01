@@ -179,6 +179,9 @@ function createAirPlay(hub, opts = {}) {
   const log = opts.log || ((...a) => console.log('[airplay]', ...a));
 
   let enabled = false, pollTimer = null;
+  // adresses IPv4 actives (hors boucle locale) : sert a detecter un changement de reseau
+  const netSignature = () => Object.values(os.networkInterfaces()).flat()
+    .filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address).sort().join(',');
   const slots = [];
   const tcpPorts = (slot) => { const p = basePort + (slot.k - 1) * 10; return [p, p + 1, p + 2]; };
   // jamais d'UxPlay orphelin (sinon au lancement suivant : ports pris -> plantage en boucle)
@@ -345,7 +348,21 @@ function createAirPlay(hub, opts = {}) {
         slots.forEach(startProc);
         if (doSpawn) {
           let busy = false;
-          pollTimer = setInterval(async () => { if (busy) return; busy = true; try { await pollConnections(); } finally { busy = false; } }, pollMs);
+          let net = netSignature();
+          pollTimer = setInterval(async () => {
+            if (busy) return; busy = true;
+            try {
+              await pollConnections();
+              // Le mDNS integre d'UxPlay 1.74 n'annonce que sur l'interface choisie au demarrage :
+              // cable debranche / autre Wi-Fi => on relance les recepteurs libres pour qu'ils s'annoncent au bon endroit.
+              const now = netSignature();
+              if (now !== net) {
+                net = now;
+                log(`reseau change (${now || 'aucun'}) : relance des recepteurs libres`);
+                for (const s of slots) if (s.proc && s.state === 'idle') { const p = s.proc; p.expected = true; s.proc = null; p.kill(); }
+              }
+            } finally { busy = false; }
+          }, pollMs);
         }
       } else {
         clearInterval(pollTimer);
