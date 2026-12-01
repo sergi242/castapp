@@ -1,10 +1,10 @@
-# CastApp — partage d'écran Android / iPhone → Windows, canal chiffré
+# CastApp — partage d'écran Android / iPhone / PC → Windows, canal chiffré
 
 Trois applications :
 
 | App | Dossier | Rôle |
 |---|---|---|
-| **CastApp Windows** (Electron) | `hub/` | Reçoit et affiche **plusieurs** écrans en grille |
+| **CastApp Windows** (Electron) | `hub/` | Reçoit et affiche **plusieurs** écrans en grille, **écran principal** ; peut aussi **envoyer son propre écran** vers un autre PC CastApp |
 | **CastApp Android** (Kotlin) | `android/` | Partage l'écran (MediaProjection → H.264) |
 | **CastApp iOS** (Swift) | `ios/` | Partage l'écran (ReplayKit Broadcast Extension → H.264) |
 
@@ -50,6 +50,22 @@ Jusqu'à **16 téléphones** en même temps, une tuile chacun ; la tuile **« + 
 ![mode agrandi](docs/dashboard-focus.png)
 
 Saisie manuelle possible dans l'app (« Le scan ne marche pas ? ») : adresse, code de sécurité et PIN sont affichés sur le PC sous le QR (« Saisie manuelle »).
+
+### Écran principal (projecteur / 2e écran)
+
+Bouton **« Écran principal »** en haut : ouvre une fenêtre qui n'affiche **qu'une source**, en grand, à placer sur un projecteur, une télé ou un 2e moniteur (**double-clic** ou **F** = plein écran).
+- **Basculer** : bouton **Principal** sur une tuile, touches **1 à 9** (n° de la source) ou **← / →**, depuis le dashboard ou la fenêtre principale (barre des sources en bas, masquée quand la souris ne bouge plus).
+- La source affichée est entourée en **rouge** dans la grille. La 1re source connectée devient l'écran principal ; s'il se déconnecte, on passe à la suivante.
+- Toutes les sources marchent : Android, iPhone (app ou AirPlay), autre PC.
+
+### Partager l'écran d'un autre PC du réseau
+
+Chaque PC Windows avec CastApp peut **envoyer** son écran vers le PC qui affiche (même canal chiffré que les téléphones).
+1. Sur le PC qui **reçoit** : « Connecter un appareil » → **« Copier le lien (autre PC) »**, puis transmets ce lien `castapp://pair?…` à l'autre PC (messagerie, clé USB…).
+2. Sur le PC qui **envoie** : CastApp → **« Partager cet écran »** → colle le lien → choisis l'écran ou une fenêtre → **« Démarrer le partage »**.
+3. Sur le PC qui reçoit : « Autoriser ». L'écran du PC arrive en tuile (1920 px, 6 Mbit/s, 30 i/s sur Wi-Fi/câble) et peut passer en écran principal.
+
+Le lien contient l'empreinte du certificat : le PC émetteur refuse tout autre serveur avant d'envoyer le PIN. Encodage H.264 par le PC émetteur (WebCodecs, accélération matérielle si disponible). Pas de son.
 
 ## iPhone sans app (AirPlay)
 
@@ -141,14 +157,17 @@ npm run dist                                  # fabriquer l'exe (sur Windows)
 ```bash
 cd hub && npm test      # ffmpeg + Playwright/Chromium requis
 npm run test:airplay    # seulement la recopie AirPlay
+npm run test:pc         # seulement PC émetteur + écran principal (sans navigateur)
 ```
-Le test lance le hub, 3 faux téléphones (ffmpeg → H.264 → WSS épinglé) et un dashboard Chromium, puis vérifie : 3 tuiles distinctes décodées, late-join, déconnexion, PIN erroné refusé, **mauvaise empreinte refusée**, **ws:// non chiffré refusé**, **verrouillage après 5 échecs**, dashboard inaccessible avec un Host étranger, lancement USB refusé depuis une autre page web, liaisons classées (wifi/usb/bluetooth), tuile d'ajout, **agrandir / réduire** un écran.
+Le test lance le hub, 3 faux téléphones (ffmpeg → H.264 → WSS épinglé) et un dashboard Chromium, puis vérifie : 3 tuiles distinctes décodées, late-join, déconnexion, PIN erroné refusé, **mauvaise empreinte refusée**, **ws:// non chiffré refusé**, **verrouillage après 5 échecs**, dashboard inaccessible avec un Host étranger, lancement USB refusé depuis une autre page web, liaisons classées (wifi/usb/bluetooth), tuile d'ajout, **agrandir / réduire** un écran, **fenêtre écran principal** (une seule source, bascule avec la touche 2, décodage de la nouvelle source).
+
+`tools/pc-share-test.js` : l'émetteur PC (`src/sender.js`) contre un vrai hub : lien d'appairage analysé, **mauvaise empreinte refusée avant le PIN**, mauvais PIN, adresse injoignable → suivante, profil 1920 px, tuile `pc`, flux H.264 (ffmpeg) découpé SPS/PPS + images clés ; écran principal : 1re source par défaut, bascule, id inconnu ignoré, retour à la suivante quand la source part.
 
 `tools/airplay-test.js` (sans iPhone ni UxPlay) : ffmpeg paquetise du H.264 en RTP (NAL simples, STAP-A, FU-A) et l'envoie aux ports locaux des récepteurs AirPlay, comme UxPlay avec `-vrtp`. Vérifie : reconstitution des images, perte de paquet (attente de l'image clé suivante), rebouclage du numéro de séquence, activation refusée depuis une autre page web, tuile `ios-airplay` décodée avec le nom de l'iPhone, confirmation PC et refus, *Agrandir* + *Déconnecter*, fin de connexion, désactivation. Sous Windows, il lance aussi un **faux UxPlay** (`tools/fake-uxplay.js`, mêmes arguments et logs) pour vérifier : lancement, nom de l'iPhone lu dans les logs, *Déconnecter* → relance, fin de recopie détectée par les connexions TCP, arrêt + erreur affichée si UxPlay plante en boucle.
 
 ## Protocole
 
-`hub/src/protocol.js` : H.264 Annex-B sur WebSocket TLS (`/ingest`). QR : `castapp://pair?h=ip1,ip2&t=w,b&p=8765&fp=<sha256 hex>&pin=<pin>` (`t` = liaison de chaque adresse : `w` Wi-Fi/LAN, `u` USB, `b` Bluetooth). Le message `accepted` du PC contient `transport` et `profile` (`maxSize`, `bitrate`, `fps`).
+`hub/src/protocol.js` : H.264 Annex-B sur WebSocket TLS (`/ingest`). QR : `castapp://pair?h=ip1,ip2&t=w,b&p=8765&fp=<sha256 hex>&pin=<pin>` (`t` = liaison de chaque adresse : `w` Wi-Fi/LAN, `u` USB, `b` Bluetooth). Le message `accepted` du PC contient `transport` et `profile` (`maxSize`, `bitrate`, `fps`). `platform` du hello : `android`, `ios` ou `pc`. Dashboard ↔ hub : `{type:"program", id}` = écran principal (partagé par toutes les fenêtres).
 
 ## État de vérification (honnête)
 

@@ -9,6 +9,8 @@
 //
 // Hub -> dashboard (/view)
 //   JSON : {type:"sessions", list:[...]} | {type:"add"|"update", session} | {type:"remove", id}
+//          | {type:"program", id}  (ecran principal ; un dashboard le change en envoyant {type:"program", id})
+// platform du hello : "android" | "ios" | "pc" (autre PC CastApp, voir src/sender.js)
 //   binaire : [id:uint32 BE][flags:1][donnees]
 const FLAG_CONFIG = 1;
 const FLAG_KEY = 2;

@@ -92,6 +92,26 @@ const { chromium } = require('playwright');
   const focusOk = addOk && focus.id === firstId && focus.big > 4 * focus.maxOther && focus.addHidden && unfocused;
   console.log('ajout + agrandir/reduire:', focusOk, JSON.stringify(focus));
 
+  // fenetre "ecran principal" : une seule source affichee, bascule depuis le dashboard (touche 2)
+  const mainPage = await browser.newPage({ viewport: { width: 960, height: 540 } });
+  await mainPage.goto(hub.dashboardUrl + '?view=main');
+  const shown = () => mainPage.evaluate(() => {
+    const ts = [...window.__castapp.tiles.values()].filter((t) => !t.el.hidden);
+    return { n: ts.length, id: ts[0]?.id, frames: ts[0]?.frames || 0, program: window.__castapp.programId };
+  });
+  await mainPage.waitForFunction(() => { const t = window.__castapp.tiles.get(window.__castapp.programId); return t && t.frames > 3; }, null, { timeout: 10000 }).catch(() => {});
+  const before = await shown();
+  const ids = await page.evaluate(() => [...window.__castapp.tiles.keys()]);
+  await page.keyboard.press('2');
+  await mainPage.waitForFunction((id) => { const t = window.__castapp.tiles.get(id); return window.__castapp.programId === id && t.frames > 3; }, ids[1], { timeout: 10000 }).catch(() => {});
+  const after = await shown();
+  const markOk = await page.evaluate((id) => document.querySelector('.tile.program') === window.__castapp.tiles.get(id).el, ids[1]);
+  await mainPage.screenshot({ path: path.join(__dirname, '..', '..', 'docs', 'main-screen.png') });
+  const mainOk = before.n === 1 && before.id === ids[0] && before.frames > 3 && after.n === 1 && after.id === ids[1] && after.frames > 3 && markOk;
+  console.log('ecran principal + bascule:', mainOk, JSON.stringify({ before, after, markOk }));
+  await page.keyboard.press('1');
+  await mainPage.close();
+
   // deconnexion d'un sender -> tuile retiree
   senders[0].kill();
   await page.waitForTimeout(1000);
@@ -99,7 +119,7 @@ const { chromium } = require('playwright');
   console.log('apres deconnexion, tuiles:', remaining);
 
   console.log('liaison affichee sur les tuiles (usb):', viaOk);
-  const ok = focusOk && viaOk && linksOk && launch === 403 && stats.length === 3 && stats.every((s) => s.frames > 5) && new Set(hashes.map((h) => h.s)).size === 3 && hashes.every((h) => h.nz > 100) && remaining === 2 && badCode === 2 && mitmCode === 1 && plain === 'refuse' && lockedCode === 2 && (evil === 403 || evil === 'err');
+  const ok = mainOk && focusOk && viaOk && linksOk && launch === 403 && stats.length === 3 && stats.every((s) => s.frames > 5) && new Set(hashes.map((h) => h.s)).size === 3 && hashes.every((h) => h.nz > 100) && remaining === 2 && badCode === 2 && mitmCode === 1 && plain === 'refuse' && lockedCode === 2 && (evil === 403 || evil === 'err');
   console.log(ok ? 'RESULTAT: OK' : 'RESULTAT: ECHEC');
   senders.forEach((s) => s.kill()); await browser.close(); await hub.close();
   process.exit(ok ? 0 : 1);

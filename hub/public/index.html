@@ -12,6 +12,8 @@
   <span id="count" class="pill">0 écran</span>
   <span id="status" class="pill off">hors ligne</span>
   <span class="spacer"></span>
+  <button id="mainBtn" type="button" class="ghost" title="Ouvre la fenêtre « Écran principal » (à placer sur un projecteur ou un 2e écran)">Écran principal</button>
+  <button id="shareBtn" type="button" class="ghost" hidden title="Envoyer l'écran de ce PC vers un autre PC CastApp">Partager cet écran</button>
   <button id="airplayBtn" type="button" class="toggle" aria-pressed="false" title="Recevoir la « Recopie de l'écran » d'un iPhone, sans app">Recopie AirPlay : off</button>
   <button id="infoBtn" type="button">Connecter un appareil</button>
 </header>
@@ -23,6 +25,7 @@
     <div class="qrcol">
       <img id="qr" alt="QR" width="180" height="180">
       <p>PIN : <strong id="pin" class="pin">------</strong></p>
+      <button id="copyLink" type="button" class="ghost small" title="Pour un autre PC : CastApp → Partager cet écran → coller">Copier le lien (autre PC)</button>
       <details class="manual">
         <summary>Saisie manuelle</summary>
         <p class="hint">Dans l'app : « Le scan ne marche pas ? » puis recopie :</p>

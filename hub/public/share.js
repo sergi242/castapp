@@ -1,0 +1,154 @@
+'use strict';
+// Fenetre "Partager cet ecran" (Electron) : capture -> H.264 (WebCodecs) -> main process -> WSS epingle vers l'autre PC.
+const $ = (id) => document.getElementById(id);
+const api = window.castappShare;
+let sourceId = null, stream = null, encoder = null, reader = null, running = false;
+let profile = { maxSize: 1920, bitrate: 6_000_000, fps: 30 };
+let accepted = false, forceKey = false, lastKeyAt = 0, lastFrameAt = 0, ts0 = null;
+let canvas = null, ctx = null, encW = 0, encH = 0;
+
+function setState(text, on) { const s = $('state'); s.textContent = text; s.className = 'pill ' + (on ? 'on' : 'off'); }
+function setMsg(t) { $('msg').textContent = t || ''; }
+
+try { $('uri').value = localStorage.getItem('castapp.share.uri') || ''; } catch { /* stockage indisponible */ }
+
+async function loadSources() {
+  const list = await api.sources();
+  const box = $('sources');
+  box.replaceChildren();
+  for (const s of list) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'source'; b.title = s.name;
+    b.setAttribute('aria-pressed', 'false');
+    const img = document.createElement('img'); img.src = s.thumb; img.alt = '';
+    const cap = document.createElement('span'); cap.textContent = s.screen ? `🖥 ${s.name}` : s.name;
+    b.append(img, cap);
+    b.onclick = () => { sourceId = s.id; for (const o of box.children) o.setAttribute('aria-pressed', String(o === b)); };
+    box.append(b);
+  }
+  const first = box.querySelector('.source');
+  if (first) first.click();
+}
+
+// avcC (description du decodeur) -> SPS/PPS en Annex-B (si l'encodeur ne les met pas dans le flux)
+function avccToAnnexB(desc) {
+  const d = new Uint8Array(desc instanceof ArrayBuffer ? desc : desc.buffer.slice(desc.byteOffset, desc.byteOffset + desc.byteLength));
+  const out = []; let p = 5;
+  const nSps = d[p++] & 0x1f;
+  for (let i = 0; i < nSps; i++) { const n = (d[p] << 8) | d[p + 1]; p += 2; out.push(0, 0, 0, 1, ...d.subarray(p, p + n)); p += n; }
+  const nPps = d[p++];
+  for (let i = 0; i < nPps; i++) { const n = (d[p] << 8) | d[p + 1]; p += 2; out.push(0, 0, 0, 1, ...d.subarray(p, p + n)); p += n; }
+  return new Uint8Array(out);
+}
+
+// separe SPS/PPS (types 7/8) du reste ; renvoie {config, frame}
+function split(buf) {
+  const starts = [];
+  for (let i = 0; i + 2 < buf.length; i++) if (buf[i] === 0 && buf[i + 1] === 0 && buf[i + 2] === 1) { starts.push(i + 3); i += 2; }
+  const cfg = [], rest = [];
+  starts.forEach((s, k) => {
+    let end = k + 1 < starts.length ? starts[k + 1] - 3 : buf.length;
+    while (end > s && buf[end - 1] === 0) end--;
+    const nal = buf.subarray(s, end), t = nal[0] & 0x1f;
+    if (t === 7 || t === 8) cfg.push(0, 0, 0, 1, ...nal); else if (t !== 9) rest.push(0, 0, 0, 1, ...nal);
+  });
+  return { config: cfg.length ? new Uint8Array(cfg) : null, frame: rest.length ? new Uint8Array(rest) : null };
+}
+
+async function makeEncoder(w, h) {
+  try { await encoder?.flush(); encoder?.close(); } catch { /* ignore */ }
+  const s = Math.min(1, profile.maxSize / Math.max(w, h));
+  encW = Math.max(2, Math.round(w * s / 2) * 2); encH = Math.max(2, Math.round(h * s / 2) * 2);
+  canvas = new OffscreenCanvas(encW, encH); ctx = canvas.getContext('2d');
+  const base = { width: encW, height: encH, bitrate: profile.bitrate, framerate: profile.fps, latencyMode: 'realtime', avc: { format: 'annexb' } };
+  let config = null;
+  for (const codec of ['avc1.42E033', 'avc1.42E028', 'avc1.42E01F']) {
+    const c = { ...base, codec };
+    if ((await VideoEncoder.isConfigSupported(c)).supported) { config = c; break; }
+  }
+  if (!config) throw new Error('H.264 non supporté pour ' + encW + '×' + encH);
+  encoder = new VideoEncoder({
+    output: (chunk, meta) => {
+      const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data);
+      const key = chunk.type === 'key';
+      let { config: cfg, frame } = key ? split(data) : { config: null, frame: data };
+      if (key && !cfg && meta?.decoderConfig?.description) cfg = avccToAnnexB(meta.decoderConfig.description);
+      if (cfg) api.send(1, cfg);
+      if (frame) api.send(key ? 2 : 0, frame);
+    },
+    error: (e) => { setMsg('Encodeur : ' + e.message); stop(); },
+  });
+  encoder.configure(config);
+  forceKey = true;
+}
+
+async function pump() {
+  const track = stream.getVideoTracks()[0];
+  reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+  while (running) {
+    const { value: frame, done } = await reader.read();
+    if (done) break;
+    try {
+      const now = performance.now();
+      if (!accepted || now - lastFrameAt < 1000 / profile.fps - 2) continue; // cadence du profil
+      if (!encoder || encoder.state === 'closed' || !canvas || canvas.__src !== `${frame.displayWidth}x${frame.displayHeight}`) {
+        await makeEncoder(frame.displayWidth, frame.displayHeight);
+        canvas.__src = `${frame.displayWidth}x${frame.displayHeight}`;
+      }
+      if (encoder.encodeQueueSize > 4) continue; // en retard : on saute
+      lastFrameAt = now;
+      ctx.drawImage(frame, 0, 0, encW, encH);
+      if (ts0 === null) ts0 = frame.timestamp;
+      const scaled = new VideoFrame(canvas, { timestamp: frame.timestamp - ts0 });
+      const key = forceKey || now - lastKeyAt > 2000;
+      if (key) { forceKey = false; lastKeyAt = now; }
+      encoder.encode(scaled, { keyFrame: key });
+      scaled.close();
+    } finally { frame.close(); }
+  }
+}
+
+async function start() {
+  const uri = $('uri').value.trim();
+  if (!/^castapp:\/\/pair\?/.test(uri)) return setMsg("Colle d'abord le lien castapp://… de l'autre PC.");
+  if (!sourceId) return setMsg('Choisis un écran ou une fenêtre.');
+  try { localStorage.setItem('castapp.share.uri', uri); } catch { /* ignore */ }
+  $('start').disabled = true; setMsg('Connexion…'); setState('connexion', false);
+  accepted = false; ts0 = null;
+  const r = await api.start(uri, sourceId, screen.width * devicePixelRatio, screen.height * devicePixelRatio);
+  if (!r.ok) { $('start').disabled = false; setState('arrêté', false); return setMsg(r.error || 'Échec'); }
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
+  } catch (e) { await api.stop(); $('start').disabled = false; setState('arrêté', false); return setMsg('Capture refusée : ' + e.message); }
+  stream.getVideoTracks()[0].addEventListener('ended', () => stop());
+  $('preview').srcObject = stream; $('preview').play().catch(() => {});
+  running = true; $('stop').disabled = false;
+  setMsg("En attente de l'autorisation sur l'autre PC…");
+  pump().catch((e) => { setMsg(e.message); stop(); });
+}
+
+async function stop() {
+  running = false; accepted = false;
+  try { await reader?.cancel(); } catch { /* ignore */ }
+  try { encoder?.close(); } catch { /* ignore */ }
+  encoder = null; canvas = null;
+  stream?.getTracks().forEach((t) => t.stop()); stream = null;
+  $('preview').srcObject = null;
+  await api.stop();
+  $('start').disabled = false; $('stop').disabled = true;
+  setState('arrêté', false);
+}
+
+api.on((ev) => {
+  if (ev.type === 'accepted') {
+    profile = { ...profile, ...ev.profile }; accepted = true; forceKey = true;
+    if (canvas) canvas.__src = null; // recree l'encodeur au bon profil
+    setState('en direct', true); setMsg('Partage en cours.');
+  } else if (ev.type === 'keyframe') forceKey = true;
+  else if (ev.type === 'closed') { setMsg(ev.reason || 'Terminé'); stop(); }
+});
+
+$('start').onclick = start;
+$('stop').onclick = () => { setMsg('Arrêté.'); stop(); };
+if (!api) setMsg('Disponible uniquement dans l’application Windows CastApp.');
+else loadSources().catch((e) => setMsg(e.message));

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Partager cet écran</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="share">
+<header>
+  <h1>Partager cet écran</h1>
+  <span id="state" class="pill off">arrêté</span>
+</header>
+<main class="share-main">
+  <section>
+    <h3>1. Lien du PC qui reçoit</h3>
+    <p class="hint">Sur l'autre PC : CastApp → « Connecter un appareil » → <em>Copier le lien</em>, puis colle-le ici (par messagerie, clé USB, etc.).</p>
+    <input id="uri" type="text" placeholder="castapp://pair?h=…&amp;fp=…&amp;pin=…" spellcheck="false" autocomplete="off">
+  </section>
+  <section>
+    <h3>2. Écran ou fenêtre à partager</h3>
+    <div id="sources" class="sources"><p class="hint">Chargement…</p></div>
+  </section>
+  <section class="actions">
+    <button id="start" type="button">Démarrer le partage</button>
+    <button id="stop" type="button" class="danger" disabled>Arrêter</button>
+    <span id="msg" class="hint"></span>
+  </section>
+  <video id="preview" muted playsinline></video>
+  <p class="hint">🔒 Chiffré (TLS, certificat du PC vérifié grâce au lien) + PIN + confirmation sur l'autre PC.</p>
+</main>
+<script src="share.js"></script>
+</body>
+</html>

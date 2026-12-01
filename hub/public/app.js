@@ -6,6 +6,12 @@ const tiles = new Map(); // id -> tile
 const LINK_NAMES = { wifi: 'Wi-Fi', usb: 'USB', bluetooth: 'Bluetooth' };
 const MAX_SCREENS = 16;
 let focusId = null; // telephone agrandi (null = grille)
+// "Ecran principal" : une source choisie (partagee par le hub entre toutes les fenetres).
+// ?view=main = fenetre d'affichage (projecteur / 2e ecran) : seule la source principale, en grand.
+const MAIN = new URLSearchParams(location.search).get('view') === 'main';
+let programId = null;
+if (MAIN) { document.body.classList.add('main-view'); document.title = 'CastApp — Écran principal'; }
+const IS_ELECTRON = /Electron/.test(navigator.userAgent);
 
 // tuile "+ Ajouter un ecran" : toujours en dernier dans la grille
 const addTile = document.createElement('button');
@@ -28,7 +34,62 @@ function setFocus(id) {
   layout();
 }
 
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && focusId !== null && !document.fullscreenElement) setFocus(null); });
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest?.('input, textarea, dialog[open]')) return;
+  if (e.key === 'Escape' && focusId !== null && !document.fullscreenElement) setFocus(null);
+  // bascule de l'ecran principal : 1..9 = source n, fleches = precedente / suivante
+  const ids = [...tiles.keys()];
+  if (/^[1-9]$/.test(e.key) && ids[Number(e.key) - 1] !== undefined) sendProgram(ids[Number(e.key) - 1]);
+  else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && ids.length) {
+    const i = ids.indexOf(programId), d = e.key === 'ArrowRight' ? 1 : -1;
+    sendProgram(ids[((i < 0 ? 0 : i + d) + ids.length) % ids.length]);
+  } else if (MAIN && (e.key === 'f' || e.key === 'F11')) { e.preventDefault(); toggleFullscreen(document.documentElement); }
+});
+
+function sendProgram(id) { if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'program', id })); }
+
+function applyProgram(id) {
+  const prev = programId;
+  programId = id;
+  for (const t of tiles.values()) {
+    t.el.classList.toggle('program', t.id === id);
+    const b = t.el.querySelector('[data-act="program"]');
+    b.textContent = t.id === id ? '● Principal' : 'Principal';
+    b.setAttribute('aria-pressed', String(t.id === id));
+  }
+  // fenetre principale : on ne decode que la source affichee -> nouvelle source = attendre une image cle
+  if (MAIN && id !== prev) {
+    const t = tiles.get(id);
+    if (t) {
+      if (t.pendingConfig) { onFrame(t, FLAG_CONFIG, t.pendingConfig); t.pendingConfig = null; }
+      t.gotKey = false;
+      ws?.send(JSON.stringify({ type: 'need-keyframe', id }));
+    }
+  }
+  renderSourceBar();
+  layout();
+}
+
+// barre des sources (fenetre principale) : clic = basculer
+const sourceBar = document.createElement('nav');
+sourceBar.className = 'source-bar';
+if (MAIN) document.body.appendChild(sourceBar);
+function renderSourceBar() {
+  if (!MAIN) return;
+  sourceBar.replaceChildren(...[...tiles.values()].map((t, i) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = `${i + 1}. ${t.el.dataset.name}`;
+    b.setAttribute('aria-pressed', String(t.id === programId));
+    b.onclick = () => sendProgram(t.id);
+    return b;
+  }));
+}
+let idleTimer = null;
+if (MAIN) {
+  const wake = () => { document.body.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => document.body.classList.add('idle'), 2500); };
+  document.addEventListener('mousemove', wake); wake();
+  document.addEventListener('dblclick', () => toggleFullscreen(document.documentElement));
+}
 let ws;
 
 function codecFromConfig(buf) {
@@ -52,6 +113,7 @@ function makeTile(info) {
   el.className = 'tile';
   el.innerHTML = '<canvas width="2" height="2"></canvas><div class="wait">Connexion…</div><div class="label"></div>'
     + '<div class="tools">'
+    + '<button type="button" data-act="program" aria-pressed="false" title="Afficher sur l\'écran principal (touches 1-9, ← →)">Principal</button>'
     + '<button type="button" data-act="focus" title="Agrandir dans la fenêtre (clic sur l\'écran)">Agrandir</button>'
     + '<button type="button" data-act="full" title="Plein écran (double-clic)">Plein écran</button>'
     + '<button type="button" data-act="kick" class="danger" title="Déconnecter ce téléphone">Déconnecter</button>'
@@ -63,13 +125,15 @@ function makeTile(info) {
   el.addEventListener('click', (e) => {
     const act = e.target.dataset?.act;
     if (act === 'kick') { ws.send(JSON.stringify({ type: 'kick', id: t.id })); return; }
+    if (act === 'program') { sendProgram(t.id); return; }
+    if (MAIN) return;
     if (act === 'full') { toggleFullscreen(el); return; }
     if (act === 'focus') { setFocus(focusId === t.id ? null : t.id); return; }
     // clic simple = agrandir / reduire ; double-clic = plein ecran
     clearTimeout(clickTimer);
     clickTimer = setTimeout(() => setFocus(focusId === t.id ? null : t.id), 220);
   });
-  el.addEventListener('dblclick', (e) => { if (e.target.dataset?.act) return; clearTimeout(clickTimer); toggleFullscreen(el); });
+  el.addEventListener('dblclick', (e) => { if (MAIN || e.target.dataset?.act) return; clearTimeout(clickTimer); toggleFullscreen(el); });
   grid.insertBefore(el, addTile);
   updateTile(t, info);
   return t;
@@ -81,13 +145,14 @@ function updateTile(t, info) {
   if (info.transport) {
     const via = document.createElement('span');
     via.className = 'via';
-    via.textContent = `· ${info.platform === 'ios-airplay' ? 'AirPlay' : (LINK_NAMES[info.transport] || info.transport)}`;
+    via.textContent = `· ${info.platform === 'ios-airplay' ? 'AirPlay' : info.platform === 'pc' ? `PC · ${LINK_NAMES[info.transport] || info.transport}` : (LINK_NAMES[info.transport] || info.transport)}`;
     label.appendChild(via);
   }
   t.el.dataset.transport = info.transport || '';
   t.el.dataset.name = info.name;
   t.rotation = info.rotation || 0;
   t.el.dataset.platform = info.platform;
+  renderSourceBar();
   layout();
 }
 
@@ -111,6 +176,7 @@ function resetDecoder(t) {
 }
 
 function onFrame(t, flags, data) {
+  if (MAIN && t.id !== programId) { if (flags & FLAG_CONFIG) t.pendingConfig = data.slice(); return; } // pas affichee : on ne decode pas
   if (flags & FLAG_CONFIG) {
     const codec = codecFromConfig(data);
     // on compare les OCTETS du SPS/PPS (pas seulement le profil) : une rotation/resolution
@@ -146,6 +212,15 @@ function layout() {
   const canAdd = n < MAX_SCREENS;
   grid.classList.toggle('focus-mode', focusId !== null);
 
+  if (MAIN) {
+    // fenetre principale : uniquement la source principale, plein cadre
+    addTile.hidden = true;
+    grid.style.gridTemplateColumns = 'minmax(0, 1fr)'; grid.style.gridTemplateRows = 'minmax(0, 1fr)';
+    for (const t of tiles.values()) { t.el.hidden = t.id !== programId; t.el.style.gridColumn = ''; t.el.style.gridRow = ''; }
+    document.getElementById('empty').classList.toggle('hidden', programId !== null && tiles.has(programId));
+    return;
+  }
+
   if (focusId !== null) {
     // mode agrandi : le telephone choisi a gauche, les autres en colonne a droite
     const others = [...tiles.values()].filter((t) => t.id !== focusId);
@@ -180,16 +255,17 @@ function connect() {
   ws.onclose = () => {
     status.textContent = 'hors ligne'; status.className = 'pill off';
     for (const t of tiles.values()) { try { t.decoder?.close(); } catch {} t.el.remove(); }
-    tiles.clear(); layout();
+    tiles.clear(); programId = null; renderSourceBar(); layout();
     setTimeout(connect, 1500);
   };
   ws.onmessage = (ev) => {
     if (typeof ev.data === 'string') {
       const m = JSON.parse(ev.data);
-      if (m.type === 'sessions') { for (const s of m.list) if (!tiles.has(s.id)) tiles.set(s.id, makeTile(s)); layout(); }
-      else if (m.type === 'add') { if (!tiles.has(m.session.id)) tiles.set(m.session.id, makeTile(m.session)); layout(); }
+      if (m.type === 'sessions') { for (const s of m.list) if (!tiles.has(s.id)) tiles.set(s.id, makeTile(s)); applyProgram(programId); }
+      else if (m.type === 'add') { if (!tiles.has(m.session.id)) tiles.set(m.session.id, makeTile(m.session)); applyProgram(programId); }
+      else if (m.type === 'program') applyProgram(m.id);
       else if (m.type === 'update') { const t = tiles.get(m.session.id); if (t) updateTile(t, m.session); }
-      else if (m.type === 'remove') { const t = tiles.get(m.id); if (t) { try { t.decoder?.close(); } catch {} t.el.remove(); tiles.delete(m.id); layout(); } }
+      else if (m.type === 'remove') { const t = tiles.get(m.id); if (t) { try { t.decoder?.close(); } catch {} t.el.remove(); tiles.delete(m.id); renderSourceBar(); layout(); } }
       return;
     }
     const dv = new DataView(ev.data);
@@ -237,7 +313,7 @@ function renderUsb(usb) {
 
 async function refreshInfo() {
   const i = await (await fetch('/api/info')).json();
-  if (i.qrText !== lastQr) { $('qr').src = i.qr; lastQr = i.qrText; }
+  if (i.qrText !== lastQr) { $('qr').src = i.qr; lastQr = i.qrText; $('copyLink').dataset.uri = i.qrText; }
   $('pin').textContent = i.pin;
   $('mIp').textContent = i.links.map((l) => `${l.ip} (${LINK_NAMES[l.transport]})`).join(', ') || 'aucune';
   $('mCode').textContent = i.fingerprint.match(/.{4}/g).join(' ');
@@ -282,6 +358,21 @@ for (const b of document.querySelectorAll('.tabs button')) {
   };
 }
 
+// lien d'appairage a coller dans « Partager cet ecran » sur un autre PC
+$('copyLink').onclick = async () => {
+  const b = $('copyLink');
+  try { await navigator.clipboard.writeText(b.dataset.uri || ''); b.textContent = 'Lien copié ✓'; }
+  catch { prompt('Copie ce lien :', b.dataset.uri || ''); }
+  setTimeout(() => { b.textContent = 'Copier le lien (autre PC)'; }, 2000);
+};
+$('mainBtn').onclick = () => window.open('/?view=main', 'castapp-main');
+$('shareBtn').hidden = !IS_ELECTRON;
+$('shareBtn').onclick = () => window.open('/share.html', 'castapp-share');
+if (MAIN) {
+  const e = $('empty');
+  e.innerHTML = '<p>Aucune source sur l\'écran principal.<br><small>Choisis-en une dans CastApp (bouton « Principal ») ou touches 1-9. Double-clic / F = plein écran.</small></p>';
+}
+
 $('infoBtn').onclick = async () => {
   await refreshInfo();
   dlg.showModal();
@@ -296,6 +387,6 @@ if (!('VideoDecoder' in window)) {
   e.classList.remove('hidden');
 }
 // expose pour les tests
-window.__castapp = { tiles, setFocus, get focusId() { return focusId; } };
+window.__castapp = { tiles, setFocus, sendProgram, get focusId() { return focusId; }, get programId() { return programId; } };
 layout();
 connect();

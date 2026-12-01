@@ -34,6 +34,7 @@ async function createHub(opts = {}) {
   let nextId = 1;
   const sessions = new Map();
   const viewers = new Set();
+  let programId = null; // "ecran principal" : la source affichee dans la fenetre principale
   const fails = new Map(); // ip -> {n, until}
   let globalFails = 0, globalUntil = 0;
 
@@ -119,6 +120,7 @@ async function createHub(opts = {}) {
     const session = { id: nextId++, ...info, rotation: info.rotation || 0, config: null, key: null, requestKeyframe, kick };
     sessions.set(session.id, session);
     sendViewers({ type: 'add', session: publicInfo(session) });
+    if (programId === null) setProgram(session.id); // 1re source = ecran principal par defaut
     return session;
   }
   function pushFrame(session, flags, payload) {
@@ -131,6 +133,12 @@ async function createHub(opts = {}) {
   function removeSession(session) {
     if (sessions.get(session.id) !== session) return;
     sessions.delete(session.id); sendViewers({ type: 'remove', id: session.id });
+    if (programId === session.id) setProgram(sessions.keys().next().value ?? null);
+  }
+  function setProgram(id) {
+    if (id !== null && !sessions.has(id)) return;
+    programId = id;
+    sendViewers({ type: 'program', id });
   }
 
   // ---- recopie AirPlay (UxPlay -> RTP local -> tuile), activable depuis le dashboard
@@ -144,6 +152,7 @@ async function createHub(opts = {}) {
     ws.on('close', () => viewers.delete(ws));
     ws.on('error', () => {});
     ws.send(JSON.stringify({ type: 'sessions', list: [...sessions.values()].map(publicInfo) }));
+    ws.send(JSON.stringify({ type: 'program', id: programId }));
     for (const s of sessions.values()) { // late-join
       if (s.config) sendBin(ws, s.id, FLAG_CONFIG, s.config);
       if (s.key) sendBin(ws, s.id, FLAG_KEY, s.key);
@@ -153,6 +162,7 @@ async function createHub(opts = {}) {
       if (isBin) return;
       try {
         const msg = JSON.parse(m.toString());
+        if (msg.type === 'program') return setProgram(msg.id === null ? null : Number(msg.id));
         const s = sessions.get(msg.id);
         if (!s) return;
         if (msg.type === 'need-keyframe') {
@@ -185,7 +195,7 @@ async function createHub(opts = {}) {
         if (!canAddSession()) { ws.send(JSON.stringify({ type: 'rejected', reason: 'Trop d\'ecrans' })); return ws.close(4004, 'full'); }
         const info = {
           name: String(h.name || 'Appareil').slice(0, 40),
-          platform: ['android', 'ios'].includes(h.platform) ? h.platform : 'other',
+          platform: ['android', 'ios', 'pc'].includes(h.platform) ? h.platform : 'other',
           width: Number(h.width) || 0, height: Number(h.height) || 0, ip, transport,
         };
         helloing = true;
@@ -200,7 +210,9 @@ async function createHub(opts = {}) {
           kick: () => ws.close(4000, 'kicked'),
         });
         // profil video adapte a la liaison (Bluetooth = petit debit)
-        ws.send(JSON.stringify({ type: 'accepted', id: session.id, transport, profile: PROFILES[transport] }));
+        // un PC partage un ecran paysage plus grand : 1920 px hors Bluetooth
+        const profile = info.platform === 'pc' && transport !== 'bluetooth' ? { maxSize: 1920, bitrate: 6_000_000, fps: 30 } : PROFILES[transport];
+        ws.send(JSON.stringify({ type: 'accepted', id: session.id, transport, profile }));
         return;
       }
       if (!isBin) {
@@ -227,6 +239,7 @@ async function createHub(opts = {}) {
   return {
     async resetLockouts() { fails.clear(); globalFails = 0; globalUntil = 0; },
     pin, sessions, fingerprint: tls.fingerprint, dashboardUrl: null, lanAddresses, port,
+    get programId() { return programId; },
     async listen() {
       const p = await listen(ingestServer, port, '0.0.0.0');
       const vp = await listen(viewServer, dashboardPort, '127.0.0.1');
