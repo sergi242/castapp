@@ -91,8 +91,8 @@ jobs:
       - working-directory: ios
         run: xcodegen generate
 
+      # toujours : verifie la compilation meme si la signature / l'envoi TestFlight echoue ensuite
       - name: Build (sans signature)
-        if: env.ASC_KEY_P8 == ''
         working-directory: ios
         run: xcodebuild -project CastApp.xcodeproj -scheme CastApp -sdk iphoneos -configuration Debug CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CASTAPP_BUNDLE_ID="$CASTAPP_BUNDLE_ID" build
 
