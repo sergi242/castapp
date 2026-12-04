@@ -17,6 +17,16 @@ const { spawn, spawnSync, execFile } = require('child_process');
 const { FLAG_CONFIG, FLAG_KEY } = require('./protocol');
 
 const SC = Buffer.from([0, 0, 0, 1]);
+
+/** Charge utile d'un paquet RTP (en-tete, CSRC, extension et bourrage retires) ; null si invalide */
+function rtpPayload(pkt) {
+  if (pkt.length < 12 || (pkt[0] >> 6) !== 2) return null;
+  let off = 12 + (pkt[0] & 0x0f) * 4;
+  if (pkt[0] & 0x10) { if (pkt.length < off + 4) return null; off += 4 + pkt.readUInt16BE(off + 2) * 4; }
+  let end = pkt.length;
+  if (pkt[0] & 0x20) end -= pkt[end - 1];
+  return off < end ? pkt.subarray(off, end) : null;
+}
 const annexB = (nals) => Buffer.concat(nals.flatMap((n) => [SC, n]));
 
 /**
@@ -266,6 +276,7 @@ function createAirPlay(hub, opts = {}) {
       kick: () => drop(slot, 'deconnecte depuis le dashboard'),
     });
     log(`${slot.name}: ${info.name} affiche (tuile ${slot.session.id}, ${slot.gop.frames.length} images en attente)`);
+    if (audio) hub.setAudio?.(slot.session, { codec: 'pcm-s16be', sampleRate: 44100, channels: 2 });
     // tout ce qui est arrive pendant la confirmation (IDR + images P suivantes), dans l'ordre
     replayGop(slot.gop, (flags, data) => hub.pushFrame(slot.session, flags, data));
   }
@@ -301,7 +312,7 @@ function createAirPlay(hub, opts = {}) {
     const mac = `02:ca:57:00:00:${slot.k.toString(16).padStart(2, '0')}`;
     const args = ['-n', slot.name, '-nh', '-m', mac, '-p', String(tcpPorts(slot)[0]),
       '-pin', pin, '-reg', path.join(keyDir, `register-${slot.k}.txt`), '-key', path.join(keyDir, `key-${slot.k}.pem`),
-      ...(audio ? [] : ['-a']),
+      ...(audio ? ['-artp', `pt=96 ! udpsink host=127.0.0.1 port=${slot.audioPort}`] : ['-a']),
       '-vrtp', `config-interval=-1 ! udpsink host=127.0.0.1 port=${slot.port}`];
     const p = spawn(bin, [...binArgs, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: gstEnv(bin, dataDir) });
     slot.proc = p;
@@ -334,14 +345,26 @@ function createAirPlay(hub, opts = {}) {
     log(`${slot.name} lance (ports ${tcpPorts(slot)[0]}-${tcpPorts(slot)[2]}, RTP 127.0.0.1:${slot.port})`);
   }
 
+  const bindLocal = async (sock) => {
+    await new Promise((resolve, reject) => { sock.once('error', reject); sock.bind(0, '127.0.0.1', resolve); });
+    try { sock.setRecvBufferSize(4 * 1024 * 1024); } catch { /* ignore */ }
+    return sock.address().port;
+  };
   async function openSlot(k) {
     const slot = makeSlot(k);
     const udp = dgram.createSocket('udp4');
     udp.on('message', (m, rinfo) => { if (rinfo.address === '127.0.0.1') slot.depack.push(m); }); // boucle locale uniquement
     udp.on('error', (e) => log(`${slot.name} UDP: ${e.message}`));
-    await new Promise((resolve, reject) => { udp.once('error', reject); udp.bind(0, '127.0.0.1', resolve); });
-    try { udp.setRecvBufferSize(4 * 1024 * 1024); } catch { /* ignore */ }
-    slot.udp = udp; slot.port = udp.address().port;
+    slot.udp = udp; slot.port = await bindLocal(udp);
+    // son : UxPlay -artp envoie du PCM S16BE 44,1 kHz stereo (rtpL16pay), apres le volume de l'iPhone
+    const audioUdp = dgram.createSocket('udp4');
+    audioUdp.on('message', (m, rinfo) => {
+      if (rinfo.address !== '127.0.0.1' || slot.state !== 'live' || !slot.session) return;
+      const pcm = rtpPayload(m);
+      if (pcm && pcm.length >= 4) hub.pushAudio?.(slot.session, pcm);
+    });
+    audioUdp.on('error', (e) => log(`${slot.name} UDP audio: ${e.message}`));
+    slot.audioUdp = audioUdp; slot.audioPort = await bindLocal(audioUdp);
     return slot;
   }
 
@@ -389,7 +412,7 @@ function createAirPlay(hub, opts = {}) {
           clearTimeout(s.restartTimer);
           endSession(s, 'recopie desactivee');
           if (s.proc) { const p = s.proc; p.expected = true; s.proc = null; p.kill(); }
-          s.udp?.close();
+          s.udp?.close(); s.audioUdp?.close();
         }
       }
       return true;
@@ -399,4 +422,4 @@ function createAirPlay(hub, opts = {}) {
   };
 }
 
-module.exports = { createAirPlay, H264Depacketizer, findUxPlay, gstEnv };
+module.exports = { createAirPlay, H264Depacketizer, findUxPlay, gstEnv, rtpPayload };

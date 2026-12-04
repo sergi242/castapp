@@ -1,6 +1,6 @@
 'use strict';
 // Dashboard CastApp : une tuile <canvas> par appareil, decodage H.264 via WebCodecs.
-const FLAG_CONFIG = 1, FLAG_KEY = 2;
+const FLAG_CONFIG = 1, FLAG_KEY = 2, FLAG_AUDIO = 4;
 const grid = document.getElementById('grid');
 const tiles = new Map(); // id -> tile
 const LINK_NAMES = { wifi: 'Wi-Fi', usb: 'USB', bluetooth: 'Bluetooth' };
@@ -12,6 +12,9 @@ const MAIN = new URLSearchParams(location.search).get('view') === 'main';
 let programId = null;
 if (MAIN) { document.body.classList.add('main-view'); document.title = 'CastApp — Écran principal'; }
 const IS_ELECTRON = /Electron/.test(navigator.userAgent);
+// son : seule la fenetre principale du dashboard joue (la fenetre "Ecran principal" reste muette, sinon double son)
+Mixer.setEnabled(!MAIN);
+Mixer.setSelectedProvider(() => focusId ?? programId);
 
 // tuile "+ Ajouter un ecran" : toujours en dernier dans la grille
 const addTile = document.createElement('button');
@@ -32,6 +35,7 @@ function setFocus(id) {
     t.el.querySelector('[data-act="focus"]').textContent = t.id === id ? 'Réduire' : 'Agrandir';
   }
   layout();
+  Mixer.refresh(); // option "le son suit l'ecran agrandi"
 }
 
 document.addEventListener('keydown', (e) => {
@@ -68,6 +72,7 @@ function applyProgram(id) {
   }
   renderSourceBar();
   layout();
+  Mixer.refresh();
 }
 
 // barre des sources (fenetre principale) : clic = basculer
@@ -116,6 +121,7 @@ function makeTile(info) {
     + '<button type="button" data-act="program" aria-pressed="false" title="Afficher sur l\'écran principal (touches 1-9, ← →)">Principal</button>'
     + '<button type="button" data-act="focus" title="Agrandir dans la fenêtre (clic sur l\'écran)">Agrandir</button>'
     + '<button type="button" data-act="full" title="Plein écran (double-clic)">Plein écran</button>'
+    + '<button type="button" data-act="mute" hidden title="Couper / remettre le son de cet écran">🔊</button>'
     + '<button type="button" data-act="kick" class="danger" title="Déconnecter ce téléphone">Déconnecter</button>'
     + '</div>';
   const canvas = el.querySelector('canvas');
@@ -126,6 +132,7 @@ function makeTile(info) {
     const act = e.target.dataset?.act;
     if (act === 'kick') { ws.send(JSON.stringify({ type: 'kick', id: t.id })); return; }
     if (act === 'program') { sendProgram(t.id); return; }
+    if (act === 'mute') { const n = t.el.dataset.name; Mixer.setMuted(n, !Mixer.device(n).muted); return; }
     if (MAIN) return;
     if (act === 'full') { toggleFullscreen(el); return; }
     if (act === 'focus') { setFocus(focusId === t.id ? null : t.id); return; }
@@ -152,6 +159,7 @@ function updateTile(t, info) {
   t.el.dataset.name = info.name;
   t.rotation = info.rotation || 0;
   t.el.dataset.platform = info.platform;
+  Mixer.rename(t.id, info.name);
   renderSourceBar();
   layout();
 }
@@ -257,7 +265,7 @@ function connect() {
   ws.onopen = () => { status.textContent = 'en ligne'; status.className = 'pill on'; };
   ws.onclose = () => {
     status.textContent = 'hors ligne'; status.className = 'pill off';
-    for (const t of tiles.values()) { try { t.decoder?.close(); } catch {} t.el.remove(); }
+    for (const t of tiles.values()) { try { t.decoder?.close(); } catch {} t.el.remove(); Mixer.remove(t.id); }
     tiles.clear(); programId = null; renderSourceBar(); layout();
     setTimeout(connect, 1500);
   };
@@ -267,13 +275,16 @@ function connect() {
       if (m.type === 'sessions') { for (const s of m.list) if (!tiles.has(s.id)) tiles.set(s.id, makeTile(s)); applyProgram(programId); }
       else if (m.type === 'add') { if (!tiles.has(m.session.id)) tiles.set(m.session.id, makeTile(m.session)); applyProgram(programId); }
       else if (m.type === 'program') applyProgram(m.id);
+      else if (m.type === 'audio') { const t = tiles.get(m.id); Mixer.configure(m.id, t?.el.dataset.name || '', m.config); renderMixer(); }
       else if (m.type === 'update') { const t = tiles.get(m.session.id); if (t) updateTile(t, m.session); }
-      else if (m.type === 'remove') { const t = tiles.get(m.id); if (t) { try { t.decoder?.close(); } catch {} t.el.remove(); tiles.delete(m.id); renderSourceBar(); layout(); } }
+      else if (m.type === 'remove') { const t = tiles.get(m.id); Mixer.remove(m.id); if (t) { try { t.decoder?.close(); } catch {} t.el.remove(); tiles.delete(m.id); renderSourceBar(); layout(); renderMixer(); } }
       return;
     }
     const dv = new DataView(ev.data);
-    const t = tiles.get(dv.getUint32(0));
-    if (t) onFrame(t, dv.getUint8(4), new Uint8Array(ev.data, 5));
+    const id = dv.getUint32(0), flags = dv.getUint8(4);
+    if (flags & FLAG_AUDIO) { Mixer.push(id, new Uint8Array(ev.data, 5)); return; } // audio : jamais vers le decodeur video
+    const t = tiles.get(id);
+    if (t) onFrame(t, flags, new Uint8Array(ev.data, 5));
   };
 }
 
@@ -407,6 +418,58 @@ if (!('VideoDecoder' in window)) {
   e.classList.remove('hidden');
 }
 // expose pour les tests
-window.__castapp = { tiles, setFocus, sendProgram, get focusId() { return focusId; }, get programId() { return programId; } };
+// --- panneau "Son" : volume general, mode, et une ligne par ecran (vu-metre, ecouter seul, muet, volume)
+const mixDlg = document.getElementById('mixer');
+function renderMixer() {
+  // icone haut-parleur sur les tuiles qui ont du son
+  for (const t of tiles.values()) {
+    const b = t.el.querySelector('[data-act="mute"]');
+    const has = Mixer.has(t.id), muted = Mixer.device(t.el.dataset.name).muted;
+    b.hidden = !has; b.textContent = muted ? '🔇' : '🔊';
+    t.el.classList.toggle('muted', has && !Mixer.audible(t.id));
+  }
+  if (!mixDlg?.open) return;
+  const p = Mixer.prefs;
+  $('mixMaster').value = String(Math.round(p.master * 100));
+  for (const r of document.querySelectorAll('input[name="mixMode"]')) r.checked = r.value === p.mode;
+  $('mixFollow').checked = p.follow;
+  const rows = [...tiles.values()].map((t) => {
+    const name = t.el.dataset.name, d = Mixer.device(name), has = Mixer.has(t.id);
+    const vol = el('input', { type: 'range', min: 0, max: 150, value: Math.round(d.vol * 100), disabled: !has, title: 'Volume de cet écran' });
+    vol.oninput = () => Mixer.setVolume(name, vol.value / 100);
+    const solo = el('button', { type: 'button', textContent: 'Écouter seul', disabled: !has, className: 'small ghost' + (p.mode === 'solo' && Mixer.audible(t.id) ? ' on' : '') });
+    solo.dataset.act = 'solo';
+    solo.onclick = () => Mixer.solo(p.mode === 'solo' && p.solo === name ? null : name);
+    const mute = el('button', { type: 'button', textContent: d.muted ? '🔇' : '🔊', disabled: !has, className: 'small ghost', title: 'Muet' });
+    mute.dataset.act = 'mute';
+    mute.onclick = () => Mixer.setMuted(name, !d.muted);
+    const meter = el('span', { className: 'meter' }, el('i'));
+    meter.dataset.id = t.id;
+    const li = el('li', { className: has ? '' : 'nosound' }, el('span', { className: 'name', textContent: name }),
+      has ? meter : el('small', { textContent: 'pas de son' }), mute, solo, vol);
+    li.dataset.name = name;
+    return li;
+  });
+  $('mixList').replaceChildren(...(rows.length ? rows : [el('li', {}, el('small', { textContent: 'Aucun écran connecté.' }))]));
+}
+Mixer.onChange(renderMixer);
+function animateMeters() {
+  if (!mixDlg?.open) return;
+  for (const m of document.querySelectorAll('#mixList .meter')) {
+    const lvl = Mixer.level(Number(m.dataset.id));
+    m.firstChild.style.width = `${Math.min(100, Math.round(Math.sqrt(lvl) * 140))}%`;
+  }
+  requestAnimationFrame(animateMeters);
+}
+if (mixDlg) {
+  $('mixBtn').hidden = MAIN;
+  $('mixBtn').onclick = () => { if (mixDlg.open) mixDlg.close(); else { mixDlg.show(); renderMixer(); animateMeters(); } };
+  $('mixClose').onclick = () => mixDlg.close();
+  $('mixMaster').oninput = (e) => Mixer.setMaster(e.target.value / 100);
+  for (const r of document.querySelectorAll('input[name="mixMode"]')) r.onchange = () => Mixer.setMode(r.value);
+  $('mixFollow').onchange = (e) => Mixer.setFollow(e.target.checked);
+}
+
+window.__castapp = { tiles, setFocus, sendProgram, mixer: Mixer, get focusId() { return focusId; }, get programId() { return programId; } };
 layout();
 connect();

@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node src/server.js",
     "fake": "node tools/fake-sender.js",
-    "test": "node tools/e2e-test.js && node tools/airplay-test.js && node tools/pc-share-test.js",
+    "test": "node tools/e2e-test.js && node tools/airplay-test.js && node tools/pc-share-test.js && node tools/audio-test.js",
+    "test:audio": "node tools/audio-test.js",
     "test:pc": "node tools/pc-share-test.js",
     "test:airplay": "node tools/airplay-test.js",
     "app": "electron .",

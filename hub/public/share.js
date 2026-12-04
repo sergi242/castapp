@@ -11,6 +11,39 @@ function setState(text, on) { const s = $('state'); s.textContent = text; s.clas
 function setMsg(t) { $('msg').textContent = t || ''; }
 
 try { $('uri').value = localStorage.getItem('castapp.share.uri') || ''; } catch { /* stockage indisponible */ }
+try { $('withAudio').checked = localStorage.getItem('castapp.share.audio') === '1'; } catch { /* ignore */ }
+$('muteLocal').disabled = !$('withAudio').checked;
+$('withAudio').onchange = () => {
+  $('muteLocal').disabled = !$('withAudio').checked;
+  try { localStorage.setItem('castapp.share.audio', $('withAudio').checked ? '1' : '0'); } catch { /* ignore */ }
+};
+let audioEncoder = null, audioReader = null, audioAnnounced = false;
+
+// son du PC -> Opus (20 ms) -> main process -> autre PC
+async function pumpAudio() {
+  const track = stream.getAudioTracks()[0];
+  if (!track) return;
+  audioReader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+  let fmt = '';
+  while (running) {
+    const { value: data, done } = await audioReader.read();
+    if (done) break;
+    try {
+      if (!accepted) continue;
+      const channels = Math.min(2, data.numberOfChannels), sampleRate = data.sampleRate;
+      if (!audioEncoder || audioEncoder.state === 'closed' || fmt !== `${sampleRate}x${channels}`) {
+        fmt = `${sampleRate}x${channels}`; audioAnnounced = false;
+        audioEncoder = new AudioEncoder({
+          output: (chunk) => { const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); api.send(4, b); },
+          error: (e) => console.warn('audio', e),
+        });
+        audioEncoder.configure({ codec: 'opus', sampleRate, numberOfChannels: channels, bitrate: 128_000 });
+      }
+      if (!audioAnnounced) { api.audioConfig({ codec: 'opus', sampleRate: 48000, channels }); audioAnnounced = true; }
+      if (audioEncoder.encodeQueueSize < 20) audioEncoder.encode(data);
+    } finally { data.close(); }
+  }
+}
 
 // PC trouves sur le reseau
 async function scan() {
@@ -157,21 +190,29 @@ async function start() {
   try { if (useLink) localStorage.setItem('castapp.share.uri', uri); else localStorage.setItem('castapp.share.fp', target.fingerprint); } catch { /* ignore */ }
   $('start').disabled = true; setMsg('Connexion…'); setState('connexion', false);
   accepted = false; ts0 = null;
-  const r = await api.start(useLink ? null : target, uri, sourceId, screen.width * devicePixelRatio, screen.height * devicePixelRatio);
+  const audioMode = $('withAudio').checked ? ($('muteLocal').checked ? 'loopbackWithMute' : 'loopback') : null;
+  audioAnnounced = false;
+  const r = await api.start(useLink ? null : target, uri, sourceId, screen.width * devicePixelRatio, screen.height * devicePixelRatio, audioMode);
   if (!r.ok) { $('start').disabled = false; setState('arrêté', false); return setMsg(r.error || 'Échec'); }
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: { max: 1920 }, height: { max: 1920 }, frameRate: { max: 30 } }, audio: false });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { width: { max: 1920 }, height: { max: 1920 }, frameRate: { max: 30 } },
+      // son du PC : sans gain automatique ni reduction de bruit (faits pour la voix, ils abiment la musique)
+      audio: audioMode ? { autoGainControl: false, noiseSuppression: false } : false });
   } catch (e) { await api.stop(); $('start').disabled = false; setState('arrêté', false); return setMsg('Capture refusée : ' + e.message); }
   stream.getVideoTracks()[0].addEventListener('ended', () => stop());
   $('preview').srcObject = stream; $('preview').play().catch(() => {});
   running = true; $('stop').disabled = false;
   setMsg(useLink ? "En attente de l'autorisation sur l'autre PC…" : `Sur « ${target.name} », vérifie le code ${target.code} puis clique « Autoriser ».`);
   pump().catch((e) => { setMsg(e.message); stop(); });
+  pumpAudio().catch((e) => console.warn('audio', e));
 }
 
 async function stop() {
   running = false; accepted = false;
   try { await reader?.cancel(); } catch { /* ignore */ }
+  try { await audioReader?.cancel(); } catch { /* ignore */ }
+  try { audioEncoder?.close(); } catch { /* ignore */ }
+  audioEncoder = null; audioAnnounced = false;
   try { encoder?.close(); } catch { /* ignore */ }
   encoder = null; canvas = null;
   stream?.getTracks().forEach((t) => t.stop()); stream = null;
@@ -187,6 +228,7 @@ api.on((ev) => {
     // capture directement a la taille / cadence du profil (Bluetooth = 720 px)
     stream?.getVideoTracks()[0]?.applyConstraints({ width: { max: profile.maxSize }, height: { max: profile.maxSize }, frameRate: { max: profile.fps } }).catch(() => {});
     if (canvas) canvas.__src = null; // recree l'encodeur au bon profil
+    audioAnnounced = false;
     setState('en direct', true); setMsg('Partage en cours.');
   } else if (ev.type === 'keyframe') forceKey = true;
   else if (ev.type === 'closed') { setMsg(ev.reason || 'Terminé'); stop(); }

@@ -107,3 +107,20 @@ body.share { overflow:auto; }
 .hub[aria-pressed="true"] { border-color:var(--accent); }
 h3 .small { margin:0 0 0 8px; vertical-align:middle; }
 .devs li.warn { color:var(--bad); }
+
+/* mixeur audio */
+.mixer { position:fixed; inset:56px 16px auto auto; margin:0; width:min(560px, calc(100vw - 32px)); max-height:calc(100vh - 80px); overflow:auto; box-shadow:0 10px 40px #0006; z-index:20; }
+.mixhead { display:flex; align-items:center; margin-bottom:8px; }
+.mixhead h2 { flex:1; margin:0; font-size:16px; }
+.mixrow { display:flex; align-items:center; gap:14px; margin:6px 0; font-size:13px; }
+.mixrow input[type=range] { flex:1; }
+.mixlist { list-style:none; padding:0; margin:10px 0; }
+.mixlist li { display:grid; grid-template-columns:minmax(90px, 1fr) 90px auto auto 110px; align-items:center; gap:8px; padding:6px 8px; background:var(--bg); border-radius:6px; margin-bottom:4px; font-size:13px; }
+.mixlist li.nosound { opacity:.6; }
+.mixlist .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mixlist button.small { padding:3px 8px; font-size:12px; }
+.mixlist button.on { background:var(--ok); }
+.meter { display:block; height:8px; background:color-mix(in srgb, var(--muted) 25%, transparent); border-radius:4px; overflow:hidden; }
+.meter i { display:block; height:100%; width:0; background:linear-gradient(90deg, var(--ok), #e5c84d 75%, var(--bad)); transition:width .08s linear; }
+.tile.muted .label::after { content:' 🔇'; }
+.share-main label.check { display:flex; align-items:center; gap:8px; margin:4px 0; font-size:13px; }

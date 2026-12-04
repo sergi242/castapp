@@ -68,7 +68,7 @@ function guard(w) {
 }
 
 // ---- partage de cet ecran vers un autre PC
-let sender = null, pendingSource = null;
+let sender = null, pendingSource = null, pendingAudio = null; // null | 'loopback' | 'loopbackWithMute'
 const shareEvent = (ev) => { if (shareWin && !shareWin.isDestroyed()) shareWin.webContents.send('share:event', ev); };
 function stopShare() { sender?.close(); sender = null; }
 
@@ -83,7 +83,7 @@ ipcMain.handle('share:discover', async (e) => {
   const list = await discoverHubs({ timeoutMs: 1500 });
   return list.filter((h) => h.fingerprint !== hub.fingerprint);
 });
-ipcMain.handle('share:start', async (e, { uri, target, sourceId, width, height }) => {
+ipcMain.handle('share:start', async (e, { uri, target, sourceId, width, height, audio }) => {
   if (e.sender !== shareWin?.webContents) return { ok: false };
   // PC trouve par la recherche : empreinte epinglee, pas de PIN (le PC principal autorise)
   const pair = target && /^[0-9a-f]{64}$/.test(target.fingerprint || '')
@@ -92,6 +92,7 @@ ipcMain.handle('share:start', async (e, { uri, target, sourceId, width, height }
   if (!pair) return { ok: false, error: "Choisis un PC dans la liste (ou colle un lien valide)" };
   stopShare();
   pendingSource = sourceId;
+  pendingAudio = ['loopback', 'loopbackWithMute'].includes(audio) ? audio : null;
   sender = connectSender(pair, {
     width: Number(width) || 1920, height: Number(height) || 1080,
     onAccepted: (profile) => shareEvent({ type: 'accepted', profile }),
@@ -102,6 +103,7 @@ ipcMain.handle('share:start', async (e, { uri, target, sourceId, width, height }
 });
 ipcMain.handle('share:stop', (e) => { if (e.sender === shareWin?.webContents) stopShare(); });
 ipcMain.on('share:frame', (e, flags, data) => { if (e.sender === shareWin?.webContents) sender?.send(flags, data); });
+ipcMain.on('share:audio-config', (e, cfg) => { if (e.sender === shareWin?.webContents) sender?.audioConfig(cfg || {}); });
 
 app.whenReady().then(async () => {
   hub = await createHub({ port: Number(process.env.CASTAPP_PORT) || 8765, dashboardPort: 0, dataDir: app.getPath('userData'), approve, usb: true });
@@ -112,10 +114,12 @@ app.whenReady().then(async () => {
     if (req.frame?.url && !isOurs(req.frame.url)) return callback({});
     const all = await desktopCapturer.getSources({ types: ['screen', 'window'] });
     const src = all.find((s) => s.id === pendingSource) || all.find((s) => s.id.startsWith('screen:'));
-    callback(src ? { video: src } : {});
+    // son du PC (Windows) : capture "loopback" de tout ce que ce PC joue, seulement si demande
+    callback(src ? { video: src, ...(req.audioRequested && pendingAudio ? { audio: pendingAudio } : {}) } : {});
   });
 
-  win = new BrowserWindow({ width: 1280, height: 800, title: 'CastApp', autoHideMenuBar: true, webPreferences: { contextIsolation: true, sandbox: true } });
+  // autoplayPolicy : le mixeur doit jouer le son des ecrans sans attendre un clic
+  win = new BrowserWindow({ width: 1280, height: 800, title: 'CastApp', autoHideMenuBar: true, webPreferences: { contextIsolation: true, sandbox: true, autoplayPolicy: 'no-user-gesture-required', backgroundThrottling: false } });
   guard(win);
   win.loadURL(hub.dashboardUrl);
   win.on('closed', () => { win = null; app.quit(); });

@@ -14,6 +14,7 @@
   <span class="spacer"></span>
   <button id="mainBtn" type="button" class="ghost" title="Ouvre la fenêtre « Écran principal » (à placer sur un projecteur ou un 2e écran)">Écran principal</button>
   <button id="shareBtn" type="button" class="ghost" hidden title="Envoyer l'écran de ce PC vers un autre PC CastApp">Partager cet écran</button>
+  <button id="mixBtn" type="button" class="ghost" title="Mixeur : choisir quel écran on entend et régler le volume de chacun">🔊 Son</button>
   <button id="airplayBtn" type="button" class="toggle" aria-pressed="false" title="Recevoir la « Recopie de l'écran » d'un iPhone, sans app">Recopie AirPlay : off</button>
   <button id="infoBtn" type="button">Connecter un appareil</button>
 </header>
@@ -91,6 +92,18 @@
   </div>
   <form method="dialog"><button>Fermer</button></form>
 </dialog>
+<dialog id="mixer" class="mixer">
+  <div class="mixhead"><h2>Son</h2><button id="mixClose" type="button" class="ghost small" aria-label="Fermer">✕</button></div>
+  <label class="mixrow">Volume général <input id="mixMaster" type="range" min="0" max="150" value="100"></label>
+  <div class="mixrow">
+    <label><input type="radio" name="mixMode" value="all"> Tous les écrans</label>
+    <label><input type="radio" name="mixMode" value="solo"> Un seul à la fois</label>
+  </div>
+  <label class="mixrow"><input id="mixFollow" type="checkbox"> Le son suit l'écran agrandi (ou principal)</label>
+  <ul id="mixList" class="mixlist"></ul>
+  <p class="hint">Le son est joué par ce PC. La fenêtre « Écran principal » reste muette.</p>
+</dialog>
+<script src="mixer.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

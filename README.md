@@ -68,7 +68,23 @@ Chaque PC Windows avec CastApp peut **envoyer** son écran vers le PC qui affich
 Sécurité : le PC principal répond à la recherche (UDP 8767) avec l'empreinte de son certificat ; le PC émetteur l'épingle et n'accepte rien d'autre (canal TLS chiffré). Sans PIN, c'est **l'autorisation sur le PC principal + le code identique** qui protège : si le code diffère, refuse. Anti-spam : une demande en attente par adresse, 3 au total, 1 min de blocage après un refus. Les téléphones gardent le PIN.
 Pour ne plus être visible : « Connecter un appareil » → onglet Wi-Fi → *Visible par les autres PC : off* (les PC doivent alors utiliser *Copier le lien (autre PC)* + « Coller un lien », avec PIN).
 
-Encodage H.264 par le PC émetteur (WebCodecs, accélération matérielle si disponible). Pas de son.
+Encodage H.264 par le PC émetteur (WebCodecs, accélération matérielle si disponible). Son : case **« Partager le son de ce PC »** (désactivée par défaut), avec en option la coupure des haut-parleurs locaux. Tout ce que le PC joue est envoyé (Opus) ; n'active pas le son dans les deux sens entre deux PC, cela ferait une boucle.
+
+## Son et mixeur
+
+Bouton **« 🔊 Son »** en haut du dashboard :
+- volume général ;
+- une ligne par écran : vu-mètre, muet, **Écouter seul**, volume (jusqu'à 150 %) ;
+- **Tous les écrans** ou **Un seul à la fois** ;
+- option **« Le son suit l'écran agrandi (ou principal) »**.
+
+Chaque tuile qui a du son porte aussi un bouton haut-parleur. Les réglages sont mémorisés par nom d'appareil. La fenêtre « Écran principal » reste muette pour éviter un double son.
+
+| Source | Son |
+|---|---|
+| iPhone par AirPlay | oui |
+| Autre PC CastApp | oui, si « Partager le son de ce PC » est coché |
+| App Android / app iOS | pas encore |
 
 ## iPhone sans app (AirPlay)
 
@@ -116,7 +132,7 @@ cmake .. -G Ninja && ninja && cmake --install . --prefix $HOME/../../ucrt64   # 
 - Le mDNS intégré d'UxPlay 1.74 n'annonce que sur **une** interface, choisie au démarrage : la 1re active avec une passerelle, hors adaptateurs virtuels. Si le PC a Ethernet + Wi-Fi sur deux réseaux différents, l'iPhone doit être sur ce réseau-là. CastApp relance les récepteurs libres quand les adresses réseau changent (câble débranché, autre Wi-Fi).
 - L'installeur grossit à cause d'UxPlay : GStreamer exige le plugin `libav`, donc ffmpeg et ses codecs (x265, aom, svt-av1…), même s'ils ne servent pas ici.
 - **Wi-Fi uniquement** (AirPlay = découverte mDNS sur le réseau local), pas d'USB ni de Bluetooth.
-- **Son** : joué par UxPlay sur la sortie audio par défaut du PC (pas dans la tuile). Avec plusieurs iPhone, les sons se mélangent ; `CASTAPP_AIRPLAY_AUDIO=0` le coupe. Latence plus élevée que l'app, 30 i/s max.
+- **Son** : envoyé par UxPlay (`-artp`, PCM 44,1 kHz) au mixeur du dashboard, après le volume réglé sur l'iPhone ; `CASTAPP_AIRPLAY_AUDIO=0` le coupe. Image et son ne sont pas synchronisés à la milliseconde. Latence plus élevée que l'app, 30 i/s max.
 - Code AirPlay à **4 chiffres** (contre 6 pour l'app) ; un iPhone déjà appairé peut se reconnecter sans code : la **confirmation « Autoriser »** sur le PC reste demandée à chaque connexion.
 - Impossible de demander une image clé à l'iPhone. Le hub garde donc toutes les images depuis la dernière image clé, jusqu'à 64 Mo, et les rejoue après « Autoriser », à l'ouverture d'un dashboard ou après une erreur de décodage. Au-delà de 64 Mo (longue recopie), un nouveau dashboard voit une image dégradée. Si l'écran de l'iPhone ne bouge pas pendant 10 min, la tuile est retirée (elle revient au mouvement suivant, avec une nouvelle confirmation).
 - Plusieurs instances UxPlay sur un même PC : avec le mDNS intégré (expérimental) de la 1.74, les 4 annonces sont bien visibles depuis le PC ; pas encore confirmé depuis un iPhone. En cas de souci : `CASTAPP_AIRPLAY_SLOTS=1`, ou compiler avec Bonjour (`-DUSE_DNS_SD=1`).
@@ -168,6 +184,7 @@ npm run dist                                  # fabriquer l'exe (sur Windows)
 ```bash
 cd hub && npm test      # ffmpeg + Playwright/Chromium requis
 npm run test:airplay    # seulement la recopie AirPlay
+npm run test:audio      # seulement le son et le mixeur
 npm run test:pc         # seulement PC émetteur + écran principal (sans navigateur)
 ```
 Le test lance le hub, 3 faux téléphones (ffmpeg → H.264 → WSS épinglé) et un dashboard Chromium, puis vérifie : 3 tuiles distinctes décodées, late-join, déconnexion, PIN erroné refusé, **mauvaise empreinte refusée**, **ws:// non chiffré refusé**, **verrouillage après 5 échecs**, dashboard inaccessible avec un Host étranger, lancement USB refusé depuis une autre page web, liaisons classées (wifi/usb/bluetooth), tuile d'ajout, **agrandir / réduire** un écran, **fenêtre écran principal** (une seule source, bascule avec la touche 2, décodage de la nouvelle source).
@@ -177,6 +194,8 @@ Le test lance le hub, 3 faux téléphones (ffmpeg → H.264 → WSS épinglé) e
 `tools/airplay-test.js` (sans iPhone ni UxPlay) : ffmpeg paquetise du H.264 en RTP (NAL simples, STAP-A, FU-A) et l'envoie aux ports locaux des récepteurs AirPlay, comme UxPlay avec `-vrtp`. Vérifie : reconstitution des images, perte de paquet (attente de l'image clé suivante), rebouclage du numéro de séquence, activation refusée depuis une autre page web, tuile `ios-airplay` décodée avec le nom de l'iPhone, confirmation PC et refus, *Agrandir* + *Déconnecter*, fin de connexion, désactivation. Sous Windows, il lance aussi un **faux UxPlay** (`tools/fake-uxplay.js`, mêmes arguments et logs) pour vérifier : lancement, nom de l'iPhone lu dans les logs, *Déconnecter* → relance, fin de recopie détectée par les connexions TCP, arrêt + erreur affichée si UxPlay plante en boucle.
 
 ## Protocole
+
+Son : message texte `audio-config` (`codec` : `opus`, `aac`, `pcm-s16le`, `pcm-s16be` ; `sampleRate`, `channels`) puis messages binaires avec le bit `4` des flags (une trame encodée ou un bloc PCM). Le hub ne mélange jamais le son avec la vidéo.
 
 `hub/src/protocol.js` : H.264 Annex-B sur WebSocket TLS (`/ingest`). QR : `castapp://pair?h=ip1,ip2&t=w,b&p=8765&fp=<sha256 hex>&pin=<pin>` (`t` = liaison de chaque adresse : `w` Wi-Fi/LAN, `u` USB, `b` Bluetooth). Le message `accepted` du PC contient `transport` et `profile` (`maxSize`, `bitrate`, `fps`). `platform` du hello : `android`, `ios` ou `pc`. Dashboard ↔ hub : `{type:"program", id}` = écran principal (partagé par toutes les fenêtres).
 

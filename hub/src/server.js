@@ -7,7 +7,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const QRCode = require('qrcode');
-const { FLAG_CONFIG, FLAG_KEY } = require('./protocol');
+const { FLAG_CONFIG, FLAG_KEY, FLAG_AUDIO, sanitizeAudioConfig } = require('./protocol');
 const { loadOrCreateCert } = require('./cert');
 const { PROFILES, links, transportForLocalAddress } = require('./links');
 const { createUsbManager } = require('./adb');
@@ -142,6 +142,16 @@ async function createHub(opts = {}) {
     const out = pack(session.id, flags, payload);
     for (const v of viewers) if (v.readyState === 1 && v.bufferedAmount < 4 * 1024 * 1024) v.send(out, { binary: true });
   }
+  // audio : jamais stocke dans config/key ni dans le cache d'images (sinon envoye au decodeur video)
+  function setAudio(session, config) {
+    session.audio = config;
+    sendViewers({ type: 'audio', id: session.id, config });
+  }
+  function pushAudio(session, payload) {
+    if (!session.audio || !payload.length) return;
+    const out = pack(session.id, FLAG_AUDIO, payload);
+    for (const v of viewers) if (v.readyState === 1 && v.bufferedAmount < 4 * 1024 * 1024) v.send(out, { binary: true });
+  }
   function updateSession(session) { sendViewers({ type: 'update', session: publicInfo(session) }); }
   function removeSession(session) {
     if (sessions.get(session.id) !== session) return;
@@ -158,7 +168,7 @@ async function createHub(opts = {}) {
   const settingsFile = path.join(dataDir, 'settings.json');
   const loadSettings = () => { try { return JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch { return {}; } };
   const saveSettings = (patch) => { try { fs.writeFileSync(settingsFile, JSON.stringify({ ...loadSettings(), ...patch })); } catch { /* ignore */ } };
-  const airplay = createAirPlay({ approve, canAddSession, addSession, pushFrame, removeSession }, { dataDir, ...(opts.airplay || {}) });
+  const airplay = createAirPlay({ approve, canAddSession, addSession, pushFrame, removeSession, setAudio, pushAudio }, { dataDir, ...(opts.airplay || {}) });
 
   function onViewer(ws) {
     viewers.add(ws);
@@ -167,6 +177,7 @@ async function createHub(opts = {}) {
     ws.send(JSON.stringify({ type: 'sessions', list: [...sessions.values()].map(publicInfo) }));
     ws.send(JSON.stringify({ type: 'program', id: programId }));
     for (const s of sessions.values()) { // late-join
+      if (s.audio) ws.send(JSON.stringify({ type: 'audio', id: s.id, config: s.audio }));
       if (s.replay) { s.replay((flags, data) => sendBin(ws, s.id, flags, data)); continue; }
       if (s.config) sendBin(ws, s.id, FLAG_CONFIG, s.config);
       if (s.key) sendBin(ws, s.id, FLAG_KEY, s.key);
@@ -242,6 +253,11 @@ async function createHub(opts = {}) {
       if (!isBin) {
         try {
           const m = JSON.parse(data.toString());
+          if (m.type === 'audio-config') {
+            const cfg = sanitizeAudioConfig(m);
+            if (cfg) setAudio(session, cfg);
+            return;
+          }
           if (m.type === 'resize') { session.width = Number(m.width) || session.width; session.height = Number(m.height) || session.height; }
           else if (m.type === 'rotation') session.rotation = [0, 90, 180, 270].includes(m.degrees) ? m.degrees : 0;
           else return;
@@ -251,6 +267,7 @@ async function createHub(opts = {}) {
       }
       const buf = Buffer.isBuffer(data) ? data : Buffer.concat(data);
       if (buf.length < 2) return;
+      if (buf[0] & FLAG_AUDIO) return pushAudio(session, buf.subarray(1)); // audio : route a part, jamais vers la video
       pushFrame(session, buf[0], buf.subarray(1));
     });
     ws.on('close', () => {
