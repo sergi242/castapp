@@ -15,7 +15,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 app.setAppUserModelId('app.castapp.desktop');
 
 let win, hub, mainView = null, shareWin = null;
-const PLATFORMS = { android: 'Android', ios: 'iPhone', 'ios-airplay': 'iPhone, AirPlay', pc: 'PC' };
+const PLATFORMS = { android: 'Android', 'android-adb': 'Android, USB', ios: 'iPhone', 'ios-airplay': 'iPhone, AirPlay', pc: 'PC' };
 const LINK_NAMES = { wifi: 'Wi-Fi / réseau local', usb: 'USB', bluetooth: 'Bluetooth' };
 
 // Chaque nouvel appareil doit etre accepte a la main sur l'ordinateur (en plus du PIN).

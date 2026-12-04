@@ -152,7 +152,7 @@ function updateTile(t, info) {
   if (info.transport) {
     const via = document.createElement('span');
     via.className = 'via';
-    via.textContent = `· ${info.platform === 'ios-airplay' ? 'AirPlay' : info.platform === 'pc' ? `PC · ${LINK_NAMES[info.transport] || info.transport}` : (LINK_NAMES[info.transport] || info.transport)}`;
+    via.textContent = `· ${info.platform === 'ios-airplay' ? 'AirPlay' : info.platform === 'android-adb' ? 'USB sans app' : info.platform === 'pc' ? `PC · ${LINK_NAMES[info.transport] || info.transport}` : (LINK_NAMES[info.transport] || info.transport)}`;
     label.appendChild(via);
   }
   t.el.dataset.transport = info.transport || '';
@@ -205,7 +205,7 @@ function onFrame(t, flags, data) {
   if (!t.gotKey) return;
   // on lache les images si le decodeur est en retard... sauf en AirPlay : l'iPhone n'envoie qu'une image cle,
   // toute image P perdue abimerait l'affichage (vert, bavures) jusqu'a la fin de la recopie
-  if (t.decoder.decodeQueueSize > 30 && !isKey && t.el.dataset.platform !== 'ios-airplay') return;
+  if (t.decoder.decodeQueueSize > 30 && !isKey && !['ios-airplay', 'android-adb'].includes(t.el.dataset.platform)) return;
   t.ts += 33333;
   try {
     t.decoder.decode(new EncodedVideoChunk({
@@ -314,15 +314,25 @@ function renderUsb(usb) {
   for (const d of usb.devices) {
     const state = d.state === 'device' ? (d.reversed ? 'tunnel USB prêt' : 'préparation…')
       : d.state === 'unauthorized' ? 'accepte « Autoriser le débogage USB » sur le téléphone' : d.state;
-    const btn = el('button', { type: 'button', textContent: 'Lancer CastApp', disabled: !(d.state === 'device' && d.reversed) });
-    const msg = el('small');
+    const direct = el('button', { type: 'button', textContent: d.mirroring ? 'Arrêter' : 'Afficher l’écran (sans app)', disabled: d.state !== 'device' });
+    direct.dataset.act = 'mirror';
+    const btn = el('button', { type: 'button', textContent: 'Via l’app (avec le son)', className: 'ghost', disabled: !(d.state === 'device' && d.reversed) });
+    const msg = el('small', { textContent: d.mirrorError || '' });
+    direct.onclick = async () => {
+      direct.disabled = true; msg.textContent = d.mirroring ? 'arrêt…' : 'démarrage…';
+      const r = await (await fetch(`/api/usb/mirror?serial=${encodeURIComponent(d.serial)}&on=${d.mirroring ? 0 : 1}`, { method: 'POST' })).json().catch(() => ({ ok: false }));
+      if (!r.ok) msg.textContent = r.error || 'échec';
+      else { d.mirroring = !d.mirroring; msg.textContent = ''; if (d.mirroring) $('info').close(); }
+      direct.disabled = false;
+      refreshInfo().catch(() => {});
+    };
     btn.onclick = async () => {
       btn.disabled = true; msg.textContent = 'ouverture…';
       const r = await (await fetch(`/api/usb/launch?serial=${encodeURIComponent(d.serial)}`, { method: 'POST' })).json().catch(() => ({ ok: false }));
       msg.textContent = r.ok ? 'ouvert : appuie sur « Démarrer le partage »' : (r.error || 'échec');
       btn.disabled = false;
     };
-    ul.append(el('li', {}, el('span', {}, d.model, ' ', el('small', { textContent: state })), msg, btn));
+    ul.append(el('li', {}, el('span', {}, d.model, ' ', el('small', { textContent: state })), msg, direct, btn));
   }
 }
 

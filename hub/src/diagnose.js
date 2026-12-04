@@ -4,7 +4,7 @@
 // Rien n'est modifie sans un clic de l'utilisateur ; les changements systeme passent par la fenetre
 // de controle de compte Windows (UAC).
 const path = require('path');
-const { execFile, spawn } = require('child_process');
+const { execFile } = require('child_process');
 const { DISCOVERY_PORT } = require('./discovery');
 
 const APPLE_STORE_ID = '9NP83LWLPZ9K'; // "Appareils Apple" (Microsoft Store), identifiant verifie avec winget search
@@ -93,7 +93,10 @@ function evaluate(snap, env) {
   }
   add('iPhone (câble)', 'apple-support', appleSvc.length > 0, appleSvc.length ? 'Composants Apple installés' : 'Composants Apple manquants',
     appleSvc.length ? (appleSvc[0].running ? '' : 'Le service Apple est arrêté : redémarre le PC.') : 'Installe « Appareils Apple » (gratuit, Microsoft Store), puis rebranche l’iPhone.',
-    appleSvc.length ? null : { label: 'Télécharger (Microsoft Store)' });
+    appleSvc.length ? null : {
+      label: 'Télécharger et installer',
+      confirm: 'Télécharger « Appareils Apple » (éditeur : Apple Inc., gratuit) depuis le Microsoft Store et accepter ses conditions d’utilisation ?',
+    });
   const tetherOk = appleNet && !String(appleNet.ip).startsWith('169.254.');
   add('iPhone (câble)', 'iphone-tether', tetherOk ? true : (iphone ? false : null), tetherOk ? 'Partage de connexion iPhone actif' : 'Partage de connexion iPhone non détecté',
     tetherOk ? appleNet.ip : 'Sur l’iPhone : Réglages → Partage de connexion → « Autoriser d’autres utilisateurs ».' + (foreign || !appleSvc.length ? ' Corrige d’abord les points ci-dessus.' : ''));
@@ -158,8 +161,12 @@ function createDiagnostics({ port, hubExe, uxplay, adb }) {
       return { ok: await elevated(`pnputil /delete-driver ${inf} /uninstall /force; pnputil /scan-devices; exit 0`), error: 'Refusé ou échec', note: 'Débranche puis rebranche l’iPhone.' };
     }
     if (id === 'apple-support') {
-      spawn('explorer.exe', [`ms-windows-store://pdp/?ProductId=${APPLE_STORE_ID}`], { detached: true, stdio: 'ignore' }).unref();
-      return { ok: true, note: 'Le Microsoft Store s’ouvre : clique « Obtenir », puis « Revérifier ».' };
+      const done = await new Promise((resolve) => execFile('winget', ['install', '--id', APPLE_STORE_ID, '--source', 'msstore', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'],
+        { windowsHide: true, timeout: 900000 }, (err) => resolve(!err)));
+      if (done) return { ok: true, note: 'Installé. Rebranche l’iPhone, ouvre « Appareils Apple » une fois, puis « Revérifier ».' };
+      // repli : ouvrir la fiche dans le Store (explorer.exe prenait cette adresse pour un dossier)
+      const opened = await ps(`Start-Process ${q(`ms-windows-store://pdp/?ProductId=${APPLE_STORE_ID}`)}`);
+      return opened.ok ? { ok: true, note: 'Le Microsoft Store s’ouvre : clique « Obtenir », puis « Revérifier ».' } : { ok: false, error: 'Ouvre le Microsoft Store et cherche « Appareils Apple ».' };
     }
     if (id === 'adb') {
       const r = await new Promise((resolve) => execFile('winget', ['install', '--id', 'Google.PlatformTools', '-e', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'],

@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const { createAdbMirror } = require('./adbmirror');
 
 const EXE = process.platform === 'win32' ? 'adb.exe' : 'adb';
 
@@ -29,16 +30,19 @@ function findAdb() {
   return null;
 }
 
-function run(adb, args, timeout = 8000) {
+function run(adb, args, timeout = 8000, pre = []) {
   return new Promise((resolve) => {
-    execFile(adb, args, { windowsHide: true, timeout }, (err, stdout, stderr) =>
+    execFile(adb, [...pre, ...args], { windowsHide: true, timeout }, (err, stdout, stderr) =>
       resolve({ ok: !err, out: String(stdout || ''), err: String(stderr || (err && err.message) || '') }));
   });
 }
 
 /** Gestionnaire USB : interroge "adb devices" et maintient "adb reverse tcp:PORT tcp:PORT" sur chaque telephone. */
-function createUsbManager({ port, pairUri, interval = 3000 }) {
-  const adb = findAdb();
+function createUsbManager({ port, pairUri, interval = 3000, adbPath, adbArgs = [], hub = null }) {
+  const adb = adbPath || findAdb();
+  const exec = (args) => run(adb, args, 8000, adbArgs);
+  // ecran sans application (screenrecord) ; hub = { canAddSession, addSession, pushFrame, removeSession }
+  const mirror = adb && hub ? createAdbMirror({ adb, adbArgs, hub }) : null;
   const devices = new Map(); // serial -> { serial, model, state, reversed }
   let timer = null, busy = false;
   // un autre logiciel (AirDroid, Android Studio, scrcpy...) avec une autre version d'adb redemarre le
@@ -49,7 +53,7 @@ function createUsbManager({ port, pairUri, interval = 3000 }) {
     if (!adb || busy) return;
     busy = true;
     try {
-      const r = await run(adb, ['devices', '-l']);
+      const r = await exec(['devices', '-l']);
       if (/doesn't match this client|server version .* doesn't match/i.test(r.err + r.out)) { conflict = "Un autre logiciel utilise une autre version d'adb (AirDroid, Android Studio, scrcpy…) : ferme-le, il coupe le tunnel USB."; conflictAt = Date.now(); }
       else if (Date.now() - conflictAt > 60000) conflict = null;
       const seen = new Set();
@@ -66,11 +70,11 @@ function createUsbManager({ port, pairUri, interval = 3000 }) {
         devices.set(serial, d);
         if (state === 'device' && d.reversed) {
           // le tunnel disparait si le serveur adb a redemarre : on verifie et on le recree
-          const ls = await run(adb, ['-s', serial, 'reverse', '--list']);
+          const ls = await exec(['-s', serial, 'reverse', '--list']);
           if (ls.ok && !ls.out.includes(`tcp:${port}`)) d.reversed = false;
         }
         if (state === 'device' && !d.reversed) {
-          const rv = await run(adb, ['-s', serial, 'reverse', `tcp:${port}`, `tcp:${port}`]);
+          const rv = await exec(['-s', serial, 'reverse', `tcp:${port}`, `tcp:${port}`]);
           d.reversed = rv.ok;
         }
       }
@@ -82,20 +86,30 @@ function createUsbManager({ port, pairUri, interval = 3000 }) {
     available: !!adb,
     adbPath: adb,
     start() { if (adb && !timer) { poll(); timer = setInterval(poll, interval); } },
-    stop() { clearInterval(timer); timer = null; },
+    stop() { clearInterval(timer); timer = null; mirror?.close(); },
+    poll,
+    /** affiche (on) ou arrete l'ecran d'un telephone sans application */
+    async mirror(serial, on) {
+      const d = devices.get(serial);
+      if (!mirror || !d) return { ok: false, error: 'Téléphone non disponible' };
+      if (!on) return mirror.stop(serial);
+      if (d.state !== 'device') return { ok: false, error: 'Accepte « Autoriser le débogage USB » sur le téléphone' };
+      return mirror.start(serial, d.model);
+    },
     get conflict() { return conflict; },
-    list: () => [...devices.values()].map(({ serial, model, state, reversed }) => ({ serial, model, state, reversed })),
+    list: () => [...devices.values()].map(({ serial, model, state, reversed }) => ({ serial, model, state, reversed,
+      mirroring: !!mirror?.active(serial), mirrorError: mirror?.error(serial) || null })),
     /** Ouvre CastApp sur le telephone, deja appaire via le tunnel USB. */
     async launch(serial) {
       const d = devices.get(serial);
       if (!adb || !d || d.state !== 'device') return { ok: false, error: 'Telephone non disponible' };
       if (!d.reversed) {
-        const rv = await run(adb, ['-s', serial, 'reverse', `tcp:${port}`, `tcp:${port}`]);
+        const rv = await exec(['-s', serial, 'reverse', `tcp:${port}`, `tcp:${port}`]);
         d.reversed = rv.ok;
         if (!rv.ok) return { ok: false, error: 'Tunnel USB impossible : ' + rv.err.trim() };
       }
       // l'URI est passee entre apostrophes au shell du telephone (elle contient des '&')
-      const r = await run(adb, ['-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW',
+      const r = await exec(['-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW',
         '-d', `'${pairUri([{ ip: '127.0.0.1', transport: 'usb' }])}'`, 'app.castapp']);
       if (!r.ok || /Error|does not exist/i.test(r.out + r.err)) {
         return { ok: false, error: /does not exist|unable to resolve/i.test(r.out + r.err)

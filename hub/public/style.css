@@ -54,7 +54,7 @@ h3 { font-size:14px; margin:14px 0 4px; }
 ol.hint { padding-left:18px; margin:6px 0; }
 .addrs code { margin-right:6px; }
 .devs { list-style:none; padding:0; margin:6px 0; }
-.devs li { display:flex; align-items:center; gap:8px; padding:6px 8px; background:var(--bg); border-radius:6px; margin-bottom:4px; }
+.devs li { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:6px 8px; background:var(--bg); border-radius:6px; margin-bottom:4px; }
 .devs li span { flex:1; }
 .devs li small { color:var(--muted); }
 .devs button { padding:4px 10px; }

@@ -47,7 +47,10 @@ async function createHub(opts = {}) {
   // t = liaison de chaque adresse (w = Wi-Fi/LAN, u = USB, b = Bluetooth) : le telephone n'essaie que celle choisie
   const LINK_CODE = { wifi: 'w', usb: 'u', bluetooth: 'b' };
   const pairUri = (ls) => `castapp://pair?h=${ls.map((l) => l.ip).join(',')}&t=${ls.map((l) => LINK_CODE[l.transport]).join(',')}&p=${port}&fp=${tls.fingerprint}&pin=${pin}`;
-  const usb = opts.usb ? createUsbManager({ port, pairUri }) : null;
+  const usb = opts.usb ? createUsbManager({
+    port, pairUri, ...(typeof opts.usb === 'object' ? opts.usb : {}),
+    hub: { canAddSession: () => canAddSession(), addSession: (...a) => addSession(...a), pushFrame: (...a) => pushFrame(...a), removeSession: (s) => removeSession(s) },
+  }) : null;
 
   const publicInfo = (s) => ({ id: s.id, name: s.name, platform: s.platform, transport: s.transport, width: s.width, height: s.height, rotation: s.rotation || 0 });
   const sendViewers = (msg) => { const t = JSON.stringify(msg); for (const v of viewers) if (v.readyState === 1) v.send(t); };
@@ -105,6 +108,11 @@ async function createHub(opts = {}) {
       discoveryEnabled = url.searchParams.get('on') === '1';
       saveSettings({ discovery: discoveryEnabled });
       return json(200, { ok: true, discovery: { enabled: discoveryEnabled, active: discoveryActive, code: verifyCode(tls.fingerprint) } });
+    }
+    if (url.pathname === '/api/usb/mirror') { // ecran Android sans application
+      if (!actionOk()) return json(403, { ok: false });
+      if (!usb?.available) return json(503, { ok: false, error: 'adb introuvable' });
+      return json(200, await usb.mirror(url.searchParams.get('serial') || '', url.searchParams.get('on') !== '0'));
     }
     if (url.pathname === '/api/usb/launch') {
       if (!actionOk()) return json(403, { ok: false });

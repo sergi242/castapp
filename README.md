@@ -36,6 +36,14 @@ Trois applications :
 2. Dans l'app du téléphone : **« Trouver le PC »** → vérifie le code → **Connecter** (le partage démarre).
 3. Sur le PC : **Autoriser** si le code est le même.
 
+### Android par USB, avec ou sans application
+
+Active *Débogage USB* sur le téléphone (obligatoire : Android l'exige), branche le câble, puis *Connecter un appareil* → **USB** :
+- **Afficher l'écran (sans app)** : rien à installer ni à toucher sur le téléphone (outil `screenrecord` intégré à Android, relancé toutes les 3 minutes). Pas de son ; l'image n'est envoyée que lorsque l'écran change ; après une rotation, arrête puis relance.
+- **Via l'app (avec le son)** : ouvre CastApp sur le téléphone, déjà appairé par le câble.
+
+Vérifié sur un nubia NX789J (Android 16) pour le mode sans application.
+
 ### Vérifier ce PC
 
 *Connecter un appareil* → onglet **🩺 Vérifier ce PC** : CastApp détecte ce qui manque et propose de le réparer ou de le télécharger. Rien n'est modifié sans clic ; Windows demande confirmation pour les réglages système.
@@ -44,7 +52,7 @@ Trois applications :
 |---|---|
 | Pare-feu pour les téléphones et AirPlay | règles limitées au **réseau local**, pour CastApp et uxplay seulement |
 | Pilote iPhone remplacé (ex. libusb installé par iPhoneMirror) | retrait du pilote, après confirmation (le logiciel d'origine perd son mode USB) |
-| Composants Apple manquants | ouvre « Appareils Apple » dans le Microsoft Store |
+| Composants Apple manquants | télécharge et installe « Appareils Apple » (winget, après confirmation), sinon ouvre la fiche du Microsoft Store |
 | adb manquant (Android) | installe Android Platform-Tools (winget) |
 
 Avec le partage de connexion seul (sans débogage USB), le PC ne peut pas démarrer l'app du téléphone : il faut l'ouvrir et toucher « Trouver le PC ».
@@ -209,6 +217,7 @@ cd hub && npm test      # ffmpeg + Playwright/Chromium requis
 npm run test:airplay    # seulement la recopie AirPlay
 npm run test:audio      # seulement le son et le mixeur
 node tools/diagnose-test.js   # « Vérifier ce PC » et connexion sans scan
+node tools/usb-test.js        # Android USB sans application (faux adb)
 npm run test:pc         # seulement PC émetteur + écran principal (sans navigateur)
 ```
 Le test lance le hub, 3 faux téléphones (ffmpeg → H.264 → WSS épinglé) et un dashboard Chromium, puis vérifie : 3 tuiles distinctes décodées, late-join, déconnexion, PIN erroné refusé, **mauvaise empreinte refusée**, **ws:// non chiffré refusé**, **verrouillage après 5 échecs**, dashboard inaccessible avec un Host étranger, lancement USB refusé depuis une autre page web, liaisons classées (wifi/usb/bluetooth), tuile d'ajout, **agrandir / réduire** un écran, **fenêtre écran principal** (une seule source, bascule avec la touche 2, décodage de la nouvelle source).
