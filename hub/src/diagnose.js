@@ -28,10 +28,13 @@ $usb=@(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match '^USB\\\
 $svc=@(Get-Service | Where-Object { $_.Name -match 'Apple Mobile Device' -or $_.DisplayName -match 'Apple Mobile Device' } | ForEach-Object { @{ name=$_.DisplayName; running=($_.Status -eq 'Running') } })
 $ad=@(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object { $a=$_; $ip=(Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 | Select-Object -First 1).IPAddress
   @{ name=$a.Name; desc=$a.InterfaceDescription; ip=$ip; profile=[string](Get-NetConnectionProfile -InterfaceIndex $a.ifIndex).NetworkCategory } })
+# « Appareils Apple » / iTunes du Microsoft Store : aucun service Windows, seulement un paquet et des processus
+$appx=@(Get-AppxPackage -Name 'AppleInc.*' | Where-Object { $_.Name -match 'AppleDevices|iTunes' } | ForEach-Object { $_.Name })
+$procs=@(Get-Process -Name 'AppleMobileDevice*' | ForEach-Object { $_.Name } | Sort-Object -Unique)
 $progs=@(${list || "''"})
 $rules=@(Get-NetFirewallApplicationFilter | Where-Object { $progs -contains $_.Program } | ForEach-Object { $f=$_; $r=$f | Get-NetFirewallRule
   @{ program=$f.Program; name=$r.DisplayName; action=[string]$r.Action; profile=[string]$r.Profile; enabled=([string]$r.Enabled -eq 'True'); direction=[string]$r.Direction } })
-ConvertTo-Json -Compress -Depth 4 -InputObject @{ usb=$usb; services=$svc; adapters=$ad; rules=$rules }
+ConvertTo-Json -Compress -Depth 4 -InputObject @{ usb=$usb; services=$svc; appx=$appx; processes=$procs; adapters=$ad; rules=$rules }
 `;
   const r = await ps(script);
   try { return JSON.parse(r.out.slice(r.out.indexOf('{'))); } catch { return null; }
@@ -91,15 +94,21 @@ function evaluate(snap, env) {
         confirm: `Retirer le pilote « ${iphone.provider} » (${iphone.inf}) ?\n\nLe logiciel qui l’a installé (ex. iPhoneMirror) ne pourra plus utiliser l’iPhone en USB tant qu’il ne l’aura pas réinstallé. Débranche puis rebranche l’iPhone ensuite.`,
       } : null);
   }
-  add('iPhone (câble)', 'apple-support', appleSvc.length > 0, appleSvc.length ? 'Composants Apple installés' : 'Composants Apple manquants',
-    appleSvc.length ? (appleSvc[0].running ? '' : 'Le service Apple est arrêté : redémarre le PC.') : 'Installe « Appareils Apple » (gratuit, Microsoft Store), puis rebranche l’iPhone.',
-    appleSvc.length ? null : {
+  // trois installations possibles : iTunes classique (service), « Appareils Apple » du Store (paquet + processus),
+  // et dans tous les cas la carte reseau « Apple Mobile Device Ethernet » prouve que le pilote fonctionne
+  const appleRunning = appleSvc.some((x) => x.running) || arr(snap.processes).length > 0 || !!appleNet;
+  const appleOk = appleRunning || appleSvc.length > 0 || arr(snap.appx).length > 0;
+  const appleDetail = !appleOk ? 'Installe « Appareils Apple » (gratuit, Microsoft Store), puis rebranche l’iPhone.'
+    : appleRunning ? ''
+      : appleSvc.length ? 'Le service Apple est arrêté : redémarre le PC.' : 'Ouvre « Appareils Apple » une fois, iPhone branché.';
+  add('iPhone (câble)', 'apple-support', appleOk, appleOk ? 'Composants Apple installés' : 'Composants Apple manquants', appleDetail,
+    appleOk ? null : {
       label: 'Télécharger et installer',
       confirm: 'Télécharger « Appareils Apple » (éditeur : Apple Inc., gratuit) depuis le Microsoft Store et accepter ses conditions d’utilisation ?',
     });
   const tetherOk = appleNet && !String(appleNet.ip).startsWith('169.254.');
   add('iPhone (câble)', 'iphone-tether', tetherOk ? true : (iphone ? false : null), tetherOk ? 'Partage de connexion iPhone actif' : 'Partage de connexion iPhone non détecté',
-    tetherOk ? appleNet.ip : 'Sur l’iPhone : Réglages → Partage de connexion → « Autoriser d’autres utilisateurs ».' + (foreign || !appleSvc.length ? ' Corrige d’abord les points ci-dessus.' : ''));
+    tetherOk ? `${appleNet.ip} · Le câble ne montre pas l’écran tout seul. Sur l’iPhone : Centre de contrôle → « Recopie de l’écran » → CastApp-1 (sans app ; pas encore confirmé par câble), ou l’app CastApp iOS → « Trouver le PC » (seulement si elle est installée, via TestFlight).` : 'Sur l’iPhone : Réglages → Partage de connexion → « Autoriser d’autres utilisateurs ».' + (foreign || !appleSvc.length ? ' Corrige d’abord les points ci-dessus.' : ''));
 
   // ---- Android par cable
   const rndis = adapters.find((a) => /rndis|remote ndis/i.test(a.desc));

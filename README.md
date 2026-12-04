@@ -44,6 +44,12 @@ Active *Débogage USB* sur le téléphone (obligatoire : Android l'exige), branc
 
 Vérifié sur un nubia NX789J (Android 16) pour le mode sans application.
 
+### iPhone par câble
+
+Le câble sert de **réseau** (partage de connexion, adresse 172.20.10.x) : il n'affiche pas l'écran tout seul. Sur cette liaison :
+- **sans app** : *Recopie de l'écran* (AirPlay) vers CastApp-1. UxPlay s'y annonce (vérifié depuis le PC) ; la recopie depuis l'iPhone par câble n'est **pas encore confirmée**. Si les récepteurs n'apparaissent pas : UxPlay ne s'annonce que sur une liaison à la fois (coupe le Wi-Fi du PC puis relance la recopie), et certains antivirus (ex. Kaspersky) occupent aussi le port mDNS 5353.
+- **avec l'app CastApp iOS** (*Trouver le PC*) : seulement si elle est installée par TestFlight, dont l'envoi échoue pour l'instant.
+
 ### Vérifier ce PC
 
 *Connecter un appareil* → onglet **🩺 Vérifier ce PC** : CastApp détecte ce qui manque et propose de le réparer ou de le télécharger. Rien n'est modifié sans clic ; Windows demande confirmation pour les réglages système.

@@ -41,6 +41,16 @@ const byId = (list) => Object.fromEntries(list.map((c) => [c.id, c]));
   };
   c = byId(evaluate(good, { hubExe: HUB, uxplay: UX, adb: 'adb.exe' }));
   check('PC correct : aucun point en echec', Object.values(c).every((x) => x.ok !== false && !x.fix), Object.values(c).filter((x) => x.ok === false).map((x) => x.id).join());
+  // « Appareils Apple » du Microsoft Store : aucun service Windows (releve d'un vrai PC, iPhone en partage de connexion)
+  const store = { ...good, services: [], appx: ['AppleInc.AppleDevices'], processes: ['AppleMobileDeviceHelper', 'AppleMobileDeviceLauncher', 'AppleMobileDeviceProcess'] };
+  const s = byId(evaluate(store, { hubExe: HUB, uxplay: UX, adb: 'a' }));
+  check('Appareils Apple (Store) reconnu sans service Windows', s['apple-support'].ok === true && !s['apple-support'].fix && s['apple-support'].detail === '');
+  check('chaque preuve suffit seule : paquet, processus, carte reseau Apple', [
+    { ...store, processes: [], adapters: [] }, { ...store, appx: [], adapters: [] }, { ...store, appx: [], processes: [] },
+  ].every((x) => byId(evaluate(x, { hubExe: HUB, uxplay: UX, adb: 'a' }))['apple-support'].ok === true));
+  const idle = byId(evaluate({ ...store, processes: [], adapters: [] }, { hubExe: HUB, uxplay: UX, adb: 'a' }))['apple-support'];
+  check('installe mais pas lance : conseil d\'ouvrir Appareils Apple', /Ouvre « Appareils Apple »/.test(idle.detail));
+  check('partage iPhone actif : dit ce qui marche par le cable', s['iphone-tether'].ok === true && /Recopie de l’écran/.test(s['iphone-tether'].detail) && /TestFlight/.test(s['iphone-tether'].detail));
   const blocked = { ...good, rules: [...good.rules, { program: HUB, action: 'Block', profile: 'Public', enabled: true, direction: 'Inbound' }] };
   check('une regle "Bloquer" est signalee', byId(evaluate(blocked, { hubExe: HUB, uxplay: UX, adb: 'a' }))['firewall-hub'].ok === false);
   const fw = firewallScript('Test', "C:\\x'y\\CastApp.exe", [{ proto: 'TCP', ports: 8765 }]);
