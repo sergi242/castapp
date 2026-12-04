@@ -220,16 +220,25 @@ class MainActivity : Activity() {
     }
 
     // ---------------------------------------------------------------- partage
-    private fun startShare() {
+    private fun startShare(askPermissions: Boolean = true) {
         val p = pairing ?: run { status.text = "Appaire d'abord le téléphone (étape 2)."; return }
         val hosts = p.hostsFor(link)
         if (hosts.isEmpty()) { status.text = "Aucune adresse ${link.label} connue : prépare la liaison puis rescanne le QR."; return }
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        if (askPermissions) {
+            val missing = mutableListOf<String>()
+            if (Build.VERSION.SDK_INT >= 33) missing.add(Manifest.permission.POST_NOTIFICATIONS)
+            if (Build.VERSION.SDK_INT >= 29) missing.add(Manifest.permission.RECORD_AUDIO) // son du telephone
+            missing.removeAll { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+            if (missing.isNotEmpty()) { requestPermissions(missing.toTypedArray(), REQ_PERMS); return }
         }
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // refus = on partage quand meme (sans le son si le micro est refuse)
+        if (requestCode == REQ_PERMS) startShare(askPermissions = false)
     }
 
     @Deprecated("Deprecated in Java")
@@ -254,5 +263,5 @@ class MainActivity : Activity() {
         status.text = "Connexion par ${link.label}… Accepte l'appareil sur le PC (30 s)."
     }
 
-    companion object { const val REQ_CAPTURE = 42 }
+    companion object { const val REQ_CAPTURE = 42; const val REQ_PERMS = 43 }
 }

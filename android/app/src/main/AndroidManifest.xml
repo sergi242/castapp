@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- exigee par Android pour capturer le son interne (Android 10+) ; le micro n'est pas utilise -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:label="CastApp"

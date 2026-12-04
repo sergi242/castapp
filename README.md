@@ -84,7 +84,10 @@ Chaque tuile qui a du son porte aussi un bouton haut-parleur. Les réglages sont
 |---|---|
 | iPhone par AirPlay | oui |
 | Autre PC CastApp | oui, si « Partager le son de ce PC » est coché |
-| App Android / app iOS | pas encore |
+| App Android | oui (Android 10+) : accepte la permission « micro », exigée par Android pour capturer le son interne ; le micro n'est pas écouté. Certaines apps interdisent la capture (silence). |
+| App iOS | oui (son des apps, pas le micro), avec une nouvelle version TestFlight |
+
+Les apps envoient le son en PCM : stéréo 48 kHz (Android) ou le format iOS, et en mono basse fréquence par Bluetooth.
 
 ## iPhone sans app (AirPlay)
 

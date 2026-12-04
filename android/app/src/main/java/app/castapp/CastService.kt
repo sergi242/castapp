@@ -49,6 +49,7 @@ class CastService : Service() {
     private var maxSize = 1280
     private var bitrate = 4_000_000
     private var fps = 30
+    private var audio: AudioShare? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -122,6 +123,7 @@ class CastService : Service() {
                                 fps = p.optInt("fps", fps).coerceIn(5, 60)
                             }
                             ok = true; accepted = true; socket = ws; latch.countDown(); startCapture(ws, realMetrics())
+                            projection?.let { audio = AudioShare.start(this@CastService, it, ws, msg.optString("transport") == "bluetooth") }
                         }
                         "keyframe" -> requestKeyframe()
                         "rejected" -> { latch.countDown(); stopSelf() }
@@ -214,6 +216,7 @@ class CastService : Service() {
 
     override fun onDestroy() {
         running = false
+        audio?.stop(); audio = null
         runCatching { socket?.close(1000, "bye") }
         runCatching { display?.release() }
         runCatching { encoder?.stop(); encoder?.release() }

@@ -10,6 +10,8 @@ class SampleHandler: RPBroadcastSampleHandler {
     private var hostIndex = 0
     private var accepted = false
     private var lastRotation = -1
+    private var lowBandwidth = false
+    private var audioFormat = ""
     private let queue = DispatchQueue(label: "castapp.send")
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
@@ -51,6 +53,8 @@ class SampleHandler: RPBroadcastSampleHandler {
             if let pr = o["profile"] as? [String: Any] {
                 encoder.configure(maxSize: (pr["maxSize"] as? Int) ?? 1280, bitrate: (pr["bitrate"] as? Int) ?? 4_000_000, fps: (pr["fps"] as? Int) ?? 30)
             }
+            lowBandwidth = (o["transport"] as? String) == "bluetooth"
+            audioFormat = ""
             accepted = true; encoder.requestKeyFrame()
         case "keyframe": encoder.requestKeyFrame()
         case "rejected":
@@ -60,6 +64,7 @@ class SampleHandler: RPBroadcastSampleHandler {
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
+        if sampleBufferType == .audioApp { if accepted { sendAudio(sampleBuffer) }; return }
         guard sampleBufferType == .video, accepted, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         // orientation de l'appareil : envoyee a part, le dashboard fait la rotation
         if let n = CMGetAttachment(sampleBuffer, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber {
@@ -71,6 +76,17 @@ class SampleHandler: RPBroadcastSampleHandler {
             }
         }
         encoder.encode(pb, pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+    }
+
+    /// Son des apps vers le PC (le micro, .audioMic, n'est jamais envoye).
+    private func sendAudio(_ sampleBuffer: CMSampleBuffer) {
+        guard let p = AudioPacker.pack(sampleBuffer, lowBandwidth: lowBandwidth) else { return }
+        let format = "\(p.sampleRate)x\(p.channels)"
+        if format != audioFormat {
+            audioFormat = format
+            ws?.sendText("{\"type\":\"audio-config\",\"codec\":\"pcm-s16le\",\"sampleRate\":\(p.sampleRate),\"channels\":\(p.channels)}")
+        }
+        ws?.sendBinary(Data([4]) + p.data, droppable: true)
     }
 
     override func broadcastFinished() { encoder.stop(); ws?.close() }
