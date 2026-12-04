@@ -2,6 +2,7 @@ package app.castapp
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -41,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var pairState: TextView
     private lateinit var status: TextView
     private lateinit var manualBox: LinearLayout
+    private lateinit var findBtn: Button
     private lateinit var ipField: EditText
     private lateinit var codeField: EditText
     private lateinit var pinField: EditText
@@ -52,7 +54,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         link = Link.of(prefs.getString("link", null)) ?: Link.WIFI
         pairing = Pairing.of(prefs.getString("hosts", null), prefs.getString("links", null), prefs.getString("port", null),
-            prefs.getString("fp", null), prefs.getString("pin", null))
+            prefs.getString("fp", null), prefs.getString("pin", null), allowNoPin = true)
         buildUi()
         handleLink(intent)
         refresh()
@@ -108,9 +110,10 @@ class MainActivity : Activity() {
         // 2. appairage
         val c2 = card(); root.addView(c2)
         c2.addView(title("2. Appairer avec le PC"))
-        c2.addView(body("Sur le PC : CastApp → « Connecter un appareil » affiche un QR code."))
+        c2.addView(body("Le plus simple : « Trouver le PC » (rien à scanner). CastApp doit être ouvert sur le PC."))
         pairState = body(); c2.addView(pairState)
-        c2.addView(button("Scanner le QR code du PC").apply { setOnClickListener { scanQr() } })
+        findBtn = button("Trouver le PC").apply { setOnClickListener { findPc() } }; c2.addView(findBtn)
+        c2.addView(button("Scanner le QR code du PC", primary = false).apply { setOnClickListener { scanQr() } })
         val manualToggle = TextView(this).apply {
             text = "Le scan ne marche pas ? Saisie manuelle ▾"; textSize = 14f; setTextColor(accent); setPadding(0, px(14), 0, px(4))
         }
@@ -158,7 +161,7 @@ class MainActivity : Activity() {
                     "• Sur le PC : Connecter un appareil → onglet USB → « Lancer CastApp ». Rien à scanner.\n\n" +
                     "Sans mode développeur :\n" +
                     "• Branche le câble, active « Partage via USB » / « Partage de connexion USB » (bouton ci-dessous).\n" +
-                    "• Puis scanne le QR code (étape 2)."
+                    "• Puis touche « Trouver le PC » (étape 2). Rien à scanner."
                 settingsBtn.text = "Ouvrir le partage de connexion"
                 settingsBtn.setOnClickListener { openTethering() }
             }
@@ -176,7 +179,7 @@ class MainActivity : Activity() {
         pairState.text = when {
             p == null -> "Pas encore appairé."
             p.hostsFor(link).isEmpty() -> "⚠ Appairé, mais le PC n'avait pas de liaison ${link.label} au moment du scan. Prépare la liaison (étape 1) puis rescanne le QR."
-            else -> "✓ Appairé (PIN ${p.pin}). Adresse ${link.label} : ${p.hostsFor(link).joinToString(", ")}"
+            else -> "✓ Appairé (${if (p.pin.isEmpty()) "sans scan, à autoriser sur le PC" else "PIN ${p.pin}"}). Adresse ${link.label} : ${p.hostsFor(link).joinToString(", ")}"
         }
         if (status.text.isNullOrEmpty()) status.text = "Prêt quand l'étape 2 est faite."
     }
@@ -210,6 +213,36 @@ class MainActivity : Activity() {
     private fun scanQr() {
         IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
             .setPrompt("Vise le QR code affiché sur le PC").setBeepEnabled(false).setOrientationLocked(false).initiateScan()
+    }
+
+    // ---------------------------------------------------------------- recherche du PC, sans scan
+    private fun findPc() {
+        findBtn.isEnabled = false; status.text = "Recherche du PC…"
+        kotlin.concurrent.thread(name = "castapp-find") {
+            val list = runCatching { Discovery.find() }.getOrDefault(emptyList())
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                findBtn.isEnabled = true
+                when {
+                    list.isEmpty() -> status.text = "PC introuvable. Vérifie : CastApp ouvert sur le PC, même Wi-Fi ou partage de connexion actif, " +
+                        "puis sur le PC « Connecter un appareil » → « Vérifier ce PC » (pare-feu)."
+                    list.size == 1 -> confirmPc(list[0])
+                    else -> AlertDialog.Builder(this).setTitle("Quel PC ?")
+                        .setItems(list.map { "${it.name} · code ${it.code}" }.toTypedArray()) { _, i -> confirmPc(list[i]) }.show()
+                }
+            }
+        }
+    }
+
+    private fun confirmPc(pc: Discovery.Pc) {
+        AlertDialog.Builder(this).setTitle("Connecter à ${pc.name} ?")
+            .setMessage("Code : ${pc.code}\n\nLe PC va afficher ce même code : clique « Autoriser » sur le PC seulement s'il est identique.")
+            .setNegativeButton("Annuler") { _, _ -> status.text = "Annulé." }
+            .setPositiveButton("Connecter") { _, _ ->
+                setPairing(Pairing(listOf(Host(pc.host, null)), pc.port, pc.fingerprint, ""))
+                refresh()
+                startShare() // lance directement le partage
+            }.show()
     }
 
     private fun saveManual() {

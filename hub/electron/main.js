@@ -27,7 +27,7 @@ async function approve(info) {
     detail: info.platform === 'ios-airplay'
       ? `Recopie de l'écran (AirPlay)\n${info.ip}`
       : info.pinless
-        ? `PC trouvé sur le réseau (${info.ip})\n\nVérifie que l'autre PC affiche le code : ${info.code}\nSi le code est différent, clique « Refuser ».`
+        ? `Appareil qui a trouvé ce PC sur le réseau, sans scan (${info.ip})\n\nVérifie que l'autre appareil affiche le code : ${info.code}\nSi le code est différent, clique « Refuser ».`
         : `Liaison : ${LINK_NAMES[info.transport] || info.transport}\nAdresse : ${info.ip}`,
   });
   return r.response === 0;

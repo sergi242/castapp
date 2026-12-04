@@ -340,7 +340,54 @@ async function refreshInfo() {
   renderUsb(i.usb);
   renderAirPlay(i.airplay);
   renderDiscovery(i.discovery);
+  for (const e of document.querySelectorAll('.pcCode')) e.textContent = i.discovery?.code || '…';
 }
+
+// --- "Verifier ce PC" : liste des manques, avec reparation / telechargement
+let checking = false;
+async function runChecks() {
+  if (checking) return;
+  checking = true; $('checkBtn').disabled = true; $('checkMsg').textContent = 'Vérification… (quelques secondes)';
+  try {
+    const r = await (await fetch('/api/diagnose')).json();
+    renderChecks(r);
+    const bad = r.checks.filter((c) => c.ok === false).length;
+    $('checkMsg').textContent = !r.supported ? 'Disponible sous Windows uniquement.' : r.error || (bad ? `${bad} point(s) à corriger.` : 'Tout est prêt.');
+  } catch { $('checkMsg').textContent = 'Vérification impossible.'; }
+  checking = false; $('checkBtn').disabled = false;
+}
+function renderChecks(r) {
+  const items = [];
+  let group = '';
+  for (const c of r.checks) {
+    if (c.group !== group) { group = c.group; items.push(el('li', { className: 'group', textContent: group })); }
+    const li = el('li', { className: c.ok === true ? 'ok' : c.ok === false ? 'bad' : 'info' },
+      el('span', { className: 'mark', textContent: c.ok === true ? '✓' : c.ok === false ? '✗' : '•' }),
+      el('span', { className: 'what' }, el('strong', { textContent: c.label }), el('small', { textContent: c.detail || '' })));
+    li.dataset.check = c.id;
+    if (c.fix) {
+      const b = el('button', { type: 'button', textContent: c.fix.label, className: 'small' });
+      b.onclick = async () => {
+        if (c.fix.confirm && !window.confirm(c.fix.confirm)) return;
+        b.disabled = true; $('checkMsg').textContent = 'En cours… accepte la fenêtre Windows si elle apparaît.';
+        const res = await (await fetch(`/api/fix?id=${encodeURIComponent(c.id)}`, { method: 'POST' })).json().catch(() => ({ ok: false }));
+        const note = res.ok ? (res.note || 'Corrigé.') : (res.error || 'Échec');
+        await runChecks();
+        $('checkMsg').textContent = note;
+      };
+      li.append(b);
+    }
+    items.push(li);
+  }
+  $('checkList').replaceChildren(...items);
+}
+$('checkBtn').onclick = runChecks;
+function showTab(name) {
+  for (const o of document.querySelectorAll('.tabs button')) o.setAttribute('aria-selected', String(o.dataset.tab === name));
+  for (const s of document.querySelectorAll('[data-pane]')) s.hidden = s.dataset.pane !== name;
+  if (name === 'check') runChecks();
+}
+for (const b of document.querySelectorAll('[data-goto]')) b.onclick = () => showTab(b.dataset.goto);
 
 // --- recherche par les autres PC du reseau (sans PIN, autorisation obligatoire)
 function renderDiscovery(d) {
@@ -382,12 +429,7 @@ apBtn.onclick = async () => {
 };
 fetch('/api/info').then((r) => r.json()).then((i) => renderAirPlay(i.airplay)).catch(() => {});
 
-for (const b of document.querySelectorAll('.tabs button')) {
-  b.onclick = () => {
-    for (const o of document.querySelectorAll('.tabs button')) o.setAttribute('aria-selected', String(o === b));
-    for (const s of document.querySelectorAll('[data-pane]')) s.hidden = s.dataset.pane !== b.dataset.tab;
-  };
-}
+for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => showTab(b.dataset.tab);
 
 // lien d'appairage a coller dans « Partager cet ecran » sur un autre PC
 $('copyLink').onclick = async () => {

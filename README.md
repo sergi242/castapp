@@ -18,6 +18,7 @@ Trois applications :
 - **Confirmation sur le PC** : chaque nouvel appareil doit être autorisé dans une fenêtre avant d'apparaître.
 - Le dashboard n'écoute que sur `127.0.0.1` (vérification Host/Origin contre DNS-rebinding) ; seul le port TLS est exposé au réseau.
 - **Recopie AirPlay (iPhone sans app)** : code AirPlay à 4 chiffres exigé par UxPlay + même confirmation « Autoriser » sur le PC ; la vidéo passe d'UxPlay au hub uniquement par `127.0.0.1` (paquets d'une autre adresse ignorés). Voir ses limites plus bas.
+- **« Trouver le PC » (sans scan)** : le téléphone interroge le réseau local, épingle l'empreinte reçue et affiche un code à comparer avec celui du PC, qui doit cliquer « Autoriser ». Le premier contact n'est pas authentifié autrement : refuse si les codes diffèrent. Désactivable avec la recherche réseau.
 - Limite : le QR affiché contient le PIN, ne le montre pas à n'importe qui. Réseau local uniquement, pas de relais internet.
 
 ## Utilisation
@@ -28,6 +29,25 @@ Trois applications :
    - Android : « Démarrer le partage », accepte la capture.
    - iPhone : scanne le QR avec l'appareil photo, puis bouton de diffusion → « CastApp » → « Démarrer la diffusion ». L'iPhone suit aussi le débit de la liaison (Wi-Fi / USB / Bluetooth).
 4. Sur le PC, clique « Autoriser » (la fenêtre indique la liaison). L'écran apparaît.
+
+### Sans rien scanner
+
+1. Prépare la liaison (même Wi-Fi, ou câble + partage de connexion USB, ou partage Bluetooth).
+2. Dans l'app du téléphone : **« Trouver le PC »** → vérifie le code → **Connecter** (le partage démarre).
+3. Sur le PC : **Autoriser** si le code est le même.
+
+### Vérifier ce PC
+
+*Connecter un appareil* → onglet **🩺 Vérifier ce PC** : CastApp détecte ce qui manque et propose de le réparer ou de le télécharger. Rien n'est modifié sans clic ; Windows demande confirmation pour les réglages système.
+
+| Contrôle | Réparation proposée |
+|---|---|
+| Pare-feu pour les téléphones et AirPlay | règles limitées au **réseau local**, pour CastApp et uxplay seulement |
+| Pilote iPhone remplacé (ex. libusb installé par iPhoneMirror) | retrait du pilote, après confirmation (le logiciel d'origine perd son mode USB) |
+| Composants Apple manquants | ouvre « Appareils Apple » dans le Microsoft Store |
+| adb manquant (Android) | installe Android Platform-Tools (winget) |
+
+Avec le partage de connexion seul (sans débogage USB), le PC ne peut pas démarrer l'app du téléphone : il faut l'ouvrir et toucher « Trouver le PC ».
 
 ### Liaisons
 
@@ -188,6 +208,7 @@ npm run dist                                  # fabriquer l'exe (sur Windows)
 cd hub && npm test      # ffmpeg + Playwright/Chromium requis
 npm run test:airplay    # seulement la recopie AirPlay
 npm run test:audio      # seulement le son et le mixeur
+node tools/diagnose-test.js   # « Vérifier ce PC » et connexion sans scan
 npm run test:pc         # seulement PC émetteur + écran principal (sans navigateur)
 ```
 Le test lance le hub, 3 faux téléphones (ffmpeg → H.264 → WSS épinglé) et un dashboard Chromium, puis vérifie : 3 tuiles distinctes décodées, late-join, déconnexion, PIN erroné refusé, **mauvaise empreinte refusée**, **ws:// non chiffré refusé**, **verrouillage après 5 échecs**, dashboard inaccessible avec un Host étranger, lancement USB refusé depuis une autre page web, liaisons classées (wifi/usb/bluetooth), tuile d'ajout, **agrandir / réduire** un écran, **fenêtre écran principal** (une seule source, bascule avec la touche 2, décodage de la nouvelle source).

@@ -12,6 +12,7 @@ function findAdb() {
   const env = process.env;
   const candidates = [
     env.CASTAPP_ADB,
+    env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links', EXE), // installe par "Verifier ce PC"
     process.resourcesPath && path.join(process.resourcesPath, 'platform-tools', EXE),
     env.ANDROID_HOME && path.join(env.ANDROID_HOME, 'platform-tools', EXE),
     env.ANDROID_SDK_ROOT && path.join(env.ANDROID_SDK_ROOT, 'platform-tools', EXE),

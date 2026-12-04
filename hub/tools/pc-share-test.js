@@ -118,12 +118,16 @@ function connect(uri, opts = {}) {
   const denied = await viaTarget('Intrus');
   const again = await viaTarget('Intrus');
   check('refus -> nouvelle demande bloquee 1 min (pas de spam)', !denied.profile && !again.profile && /Refus/.test(denied.reason) && /récemment/.test(again.reason) && asked.filter((a) => a.name === 'Intrus').length === 1, `${denied.reason} / ${again.reason}`);
-  const phone = await new Promise((resolve) => { // un telephone sans PIN reste refuse
+  const helloNoPin = (platform) => new Promise((resolve) => {
     const w = new WebSocket(`wss://127.0.0.1:${PORT + 20}/ingest`, { rejectUnauthorized: false });
-    w.on('open', () => w.send(JSON.stringify({ type: 'hello', name: 'x', platform: 'android', pin: '' })));
+    w.on('open', () => w.send(JSON.stringify({ type: 'hello', name: 'x', platform, pin: '' })));
     w.on('message', (m) => resolve(JSON.parse(m.toString()).reason)); w.on('error', () => resolve('err'));
   });
-  check('telephone sans PIN refuse', phone === 'PIN invalide', phone);
+  // les telephones suivent la meme regle que les PC (autorisation obligatoire, blocage apres un refus)
+  const phone = await helloNoPin('android');
+  check('telephone sans PIN : meme blocage apres un refus', /récemment/.test(phone), phone);
+  const other = await helloNoPin('other');
+  check('autre plateforme sans PIN refusee', other === 'PIN invalide', other);
   await hub2.resetLockouts();
   const off = await fetch(hub2.dashboardUrl + 'api/discovery?on=0', { method: 'POST', headers: { origin: hub2.dashboardUrl.replace(/\/$/, '') } }).then((r) => r.json());
   const evilToggle = await fetch(hub2.dashboardUrl + 'api/discovery?on=1', { method: 'POST', headers: { origin: 'http://evil.example' } }).then((r) => r.status);

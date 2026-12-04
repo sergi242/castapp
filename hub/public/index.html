@@ -41,6 +41,7 @@
         <button type="button" role="tab" data-tab="usb" aria-selected="false">USB</button>
         <button type="button" role="tab" data-tab="bt" aria-selected="false">Bluetooth</button>
         <button type="button" role="tab" data-tab="airplay" aria-selected="false">iPhone sans app</button>
+        <button type="button" role="tab" data-tab="check" aria-selected="false">🩺 Vérifier ce PC</button>
       </nav>
 
       <section data-pane="wifi">
@@ -53,6 +54,8 @@
       </section>
 
       <section data-pane="usb" hidden>
+        <p class="link on">Sans rien scanner : dans l'app CastApp du téléphone, touche <strong>« Trouver le PC »</strong>, vérifie le code <strong class="mono pcCode">…</strong>, puis clique « Autoriser » ici.</p>
+        <p><button type="button" class="small" data-goto="check">🩺 Ça ne marche pas : vérifier ce PC</button></p>
         <h3>Câble + débogage USB <span class="tag">Android · automatique · meilleure qualité</span></h3>
         <p class="hint">Options pour les développeurs → <em>Débogage USB</em>, branche le câble et accepte « Autoriser le débogage USB » sur le téléphone.</p>
         <ul id="usbList" class="devs"></ul>
@@ -74,6 +77,12 @@
           <li>Quand la liaison est détectée ci-dessous, scanne le QR.</li>
         </ol>
         <p id="btLink" class="link off">Liaison Bluetooth : non détectée</p>
+      </section>
+
+      <section data-pane="check" hidden>
+        <p class="hint">CastApp vérifie ce qu'il manque sur ce PC. Rien n'est modifié sans que tu cliques ; Windows demandera confirmation pour les réglages système.</p>
+        <p><button type="button" id="checkBtn" class="small">Revérifier</button> <span id="checkMsg" class="hint"></span></p>
+        <ul id="checkList" class="checks"></ul>
       </section>
 
       <section data-pane="airplay" hidden>

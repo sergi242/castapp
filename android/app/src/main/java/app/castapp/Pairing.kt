@@ -35,12 +35,13 @@ data class Pairing(val hosts: List<Host>, val port: Int, val fingerprint: String
 
         fun parse(text: String): Pairing? = runCatching { parse(Uri.parse(text.trim())) }.getOrNull()
 
-        fun of(h: String?, t: String?, p: String?, fp: String?, pin: String?): Pairing? {
+        /** allowNoPin : appairage "Trouver le PC" (pas de PIN : le PC demande "Autoriser" avec un code) */
+        fun of(h: String?, t: String?, p: String?, fp: String?, pin: String?, allowNoPin: Boolean = false): Pairing? {
             val ips = h?.split(",")?.map { it.trim() } ?: return null
             val links = t?.split(",")?.map { it.trim() } ?: emptyList()
             val hosts = ips.mapIndexedNotNull { i, ip -> if (ip.isEmpty()) null else Host(ip, Link.of(links.getOrNull(i))) }
             val f = fp?.lowercase()?.filter { it.isLetterOrDigit() } ?: return null
-            if (hosts.isEmpty() || !FP.matches(f) || pin.isNullOrEmpty()) return null
+            if (hosts.isEmpty() || !FP.matches(f) || pin == null || (pin.isEmpty() && !allowNoPin)) return null
             return Pairing(hosts, p?.toIntOrNull() ?: 8765, f, pin)
         }
     }

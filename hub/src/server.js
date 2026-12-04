@@ -10,8 +10,9 @@ const QRCode = require('qrcode');
 const { FLAG_CONFIG, FLAG_KEY, FLAG_AUDIO, sanitizeAudioConfig } = require('./protocol');
 const { loadOrCreateCert } = require('./cert');
 const { PROFILES, links, transportForLocalAddress } = require('./links');
-const { createUsbManager } = require('./adb');
+const { createUsbManager, findAdb } = require('./adb');
 const { createAirPlay } = require('./airplay');
+const { createDiagnostics } = require('./diagnose');
 const { DISCOVERY_PORT, createDiscoveryResponder, verifyCode } = require('./discovery');
 
 const PUBLIC = path.join(__dirname, '..', 'public');
@@ -93,6 +94,12 @@ async function createHub(opts = {}) {
       saveSettings({ airplay: airplay.enabled });
       return json(ok ? 200 : 503, { ok, airplay: airplay.status() });
     }
+    // "Verifier ce PC" : diagnostic (lecture seule) et reparations declenchees par un clic sur le dashboard
+    if (url.pathname === '/api/diagnose') return json(200, await diagnostics.run());
+    if (url.pathname === '/api/fix') {
+      if (!actionOk()) return json(403, { ok: false });
+      return json(200, await diagnostics.fix(url.searchParams.get('id') || ''));
+    }
     if (url.pathname === '/api/discovery') {
       if (!actionOk()) return json(403, { ok: false });
       discoveryEnabled = url.searchParams.get('on') === '1';
@@ -170,6 +177,14 @@ async function createHub(opts = {}) {
   const saveSettings = (patch) => { try { fs.writeFileSync(settingsFile, JSON.stringify({ ...loadSettings(), ...patch })); } catch { /* ignore */ } };
   const airplay = createAirPlay({ approve, canAddSession, addSession, pushFrame, removeSession, setAudio, pushAudio }, { dataDir, ...(opts.airplay || {}) });
 
+  const diagnostics = opts.diagnostics || createDiagnostics({
+    port: () => tlsPort,
+    // pare-feu : seulement pour l'application installee (CastApp.exe), pas pour node en developpement
+    hubExe: () => (/castapp\.exe$/i.test(process.execPath) ? process.execPath : null),
+    uxplay: () => airplay.bin,
+    adb: () => findAdb(),
+  });
+
   function onViewer(ws) {
     viewers.add(ws);
     ws.on('close', () => viewers.delete(ws));
@@ -211,8 +226,9 @@ async function createHub(opts = {}) {
         try { h = JSON.parse(data.toString()); } catch { return ws.close(4002, 'bad hello'); }
         if (h.type !== 'hello') return ws.close(4002, 'hello expected');
         if (isLocked(ip)) { ws.send(JSON.stringify({ type: 'rejected', reason: 'Trop d\'essais, patiente 1 min' })); return ws.close(4005, 'locked'); }
-        // PC trouve par la recherche reseau : sans PIN (l'autorisation sur ce PC suffit), si la recherche est active
-        const pinless = h.platform === 'pc' && !h.pin && discoveryEnabled;
+        // PC ou telephone qui a trouve ce PC par la recherche reseau : sans PIN (comparaison du code +
+        // autorisation obligatoire sur ce PC), seulement si la recherche est active
+        const pinless = ['pc', 'android', 'ios'].includes(h.platform) && !h.pin && discoveryEnabled;
         if (pinless) {
           if (Date.now() < (pinlessDenied.get(ip) || 0)) { ws.send(JSON.stringify({ type: 'rejected', reason: 'Refusé récemment, patiente 1 min' })); return ws.close(4006, 'denied'); }
           if (pinlessPending.has(ip) || pinlessPending.size >= 3) { ws.send(JSON.stringify({ type: 'rejected', reason: 'Demande déjà en attente sur le PC principal' })); return ws.close(4007, 'pending'); }

@@ -124,3 +124,11 @@ h3 .small { margin:0 0 0 8px; vertical-align:middle; }
 .meter i { display:block; height:100%; width:0; background:linear-gradient(90deg, var(--ok), #e5c84d 75%, var(--bad)); transition:width .08s linear; }
 .tile.muted .label::after { content:' 🔇'; }
 .share-main label.check { display:flex; align-items:center; gap:8px; margin:4px 0; font-size:13px; }
+.checks { list-style:none; padding:0; margin:6px 0; max-height:50vh; overflow:auto; }
+.checks li { display:flex; align-items:flex-start; gap:8px; padding:6px 8px; background:var(--bg); border-radius:6px; margin-bottom:4px; font-size:13px; }
+.checks li.group { background:none; font-weight:600; padding:6px 0 0; }
+.checks .mark { width:14px; font-weight:700; color:var(--muted); }
+.checks li.ok .mark { color:var(--ok); } .checks li.bad .mark { color:var(--bad); }
+.checks .what { flex:1; display:flex; flex-direction:column; gap:2px; }
+.checks small { color:var(--muted); }
+.checks button.small { margin:0; white-space:nowrap; }
