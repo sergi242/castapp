@@ -45,7 +45,7 @@ function broadcastAddresses() {
   return [...out];
 }
 
-/** Interroge le reseau ; renvoie [{name, host, port, fingerprint, code}] (un par PC, dedoublonne par empreinte). */
+/** Interroge le reseau ; renvoie [{kind ('pc' | 'tv'), name, host, port, fingerprint, code}] (un par PC, dedoublonne par empreinte). */
 function discoverHubs({ port = DISCOVERY_PORT, timeoutMs = 1500, extraTargets = [] } = {}) {
   return new Promise((resolve) => {
     const found = new Map();
@@ -58,7 +58,7 @@ function discoverHubs({ port = DISCOVERY_PORT, timeoutMs = 1500, extraTargets = 
       const prev = found.get(r.fp);
       // prefere une vraie adresse reseau a 127.0.0.1 si le meme PC repond deux fois
       if (prev && !prev.host.startsWith('127.')) return;
-      found.set(r.fp, { name: String(r.name || rinfo.address).slice(0, 60), host: rinfo.address, port: Number(r.port), fingerprint: r.fp, code: verifyCode(r.fp) });
+      found.set(r.fp, { kind: r.kind === 'tv' ? 'tv' : 'pc', name: String(r.name || rinfo.address).slice(0, 60), host: rinfo.address, port: Number(r.port), fingerprint: r.fp, code: verifyCode(r.fp) });
     });
     sock.bind(0, () => {
       sock.setBroadcast(true);

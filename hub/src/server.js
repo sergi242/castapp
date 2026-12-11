@@ -14,6 +14,7 @@ const { createUsbManager, findAdb } = require('./adb');
 const { createAirPlay } = require('./airplay');
 const { createDiagnostics } = require('./diagnose');
 const { DISCOVERY_PORT, createDiscoveryResponder, verifyCode } = require('./discovery');
+const { createRelays } = require('./relay');
 
 const PUBLIC = path.join(__dirname, '..', 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
@@ -52,7 +53,7 @@ async function createHub(opts = {}) {
     hub: { canAddSession: () => canAddSession(), addSession: (...a) => addSession(...a), pushFrame: (...a) => pushFrame(...a), removeSession: (s) => removeSession(s) },
   }) : null;
 
-  const publicInfo = (s) => ({ id: s.id, name: s.name, platform: s.platform, transport: s.transport, width: s.width, height: s.height, rotation: s.rotation || 0 });
+  const publicInfo = (s) => ({ id: s.id, name: s.name, platform: s.platform, transport: s.transport, width: s.width, height: s.height, rotation: s.rotation || 0, relay: relays.info(s.id) });
   const sendViewers = (msg) => { const t = JSON.stringify(msg); for (const v of viewers) if (v.readyState === 1) v.send(t); };
   const pack = (id, flags, data) => {
     const b = Buffer.allocUnsafe(5 + data.length);
@@ -109,6 +110,16 @@ async function createHub(opts = {}) {
       saveSettings({ discovery: discoveryEnabled });
       return json(200, { ok: true, discovery: { enabled: discoveryEnabled, active: discoveryActive, code: verifyCode(tls.fingerprint) } });
     }
+    // relais vers une tele CastApp TV : recherche (lecture seule) puis envoi / arret (POST depuis le dashboard)
+    if (url.pathname === '/api/relay/tvs') return json(200, { tvs: await relays.findTvs() });
+    if (url.pathname === '/api/relay/start') {
+      if (!actionOk()) return json(403, { ok: false });
+      return json(200, relays.start(Number(url.searchParams.get('id')), url.searchParams.get('fp') || ''));
+    }
+    if (url.pathname === '/api/relay/stop') {
+      if (!actionOk()) return json(403, { ok: false });
+      return json(200, { ok: relays.stop(Number(url.searchParams.get('id'))) });
+    }
     if (url.pathname === '/api/usb/mirror') { // ecran Android sans application
       if (!actionOk()) return json(403, { ok: false });
       if (!usb?.available) return json(503, { ok: false, error: 'adb introuvable' });
@@ -154,22 +165,26 @@ async function createHub(opts = {}) {
   function pushFrame(session, flags, payload) {
     if (flags & FLAG_CONFIG) session.config = Buffer.from(payload);
     if (flags & FLAG_KEY) session.key = Buffer.from(payload);
+    relays.video(session, flags, payload);
     const out = pack(session.id, flags, payload);
     for (const v of viewers) if (v.readyState === 1 && v.bufferedAmount < 4 * 1024 * 1024) v.send(out, { binary: true });
   }
   // audio : jamais stocke dans config/key ni dans le cache d'images (sinon envoye au decodeur video)
   function setAudio(session, config) {
     session.audio = config;
+    relays.audioConfig(session, config);
     sendViewers({ type: 'audio', id: session.id, config });
   }
   function pushAudio(session, payload) {
     if (!session.audio || !payload.length) return;
+    relays.audio(session, payload);
     const out = pack(session.id, FLAG_AUDIO, payload);
     for (const v of viewers) if (v.readyState === 1 && v.bufferedAmount < 4 * 1024 * 1024) v.send(out, { binary: true });
   }
-  function updateSession(session) { sendViewers({ type: 'update', session: publicInfo(session) }); }
+  function updateSession(session) { relays.resize(session); sendViewers({ type: 'update', session: publicInfo(session) }); }
   function removeSession(session) {
     if (sessions.get(session.id) !== session) return;
+    relays.drop(session);
     sessions.delete(session.id); sendViewers({ type: 'remove', id: session.id });
     if (programId === session.id) setProgram(sessions.keys().next().value ?? null);
   }
@@ -180,6 +195,12 @@ async function createHub(opts = {}) {
   }
 
   // ---- recopie AirPlay (UxPlay -> RTP local -> tuile), activable depuis le dashboard
+  const relays = createRelays({
+    getSession: (id) => sessions.get(id),
+    onChange: (id) => { const s = sessions.get(id); if (s) sendViewers({ type: 'update', session: publicInfo(s) }); },
+    discoveryPort: opts.discovery?.tvPort ?? DISCOVERY_PORT, selfFingerprint: tls.fingerprint,
+    extraTargets: opts.relayTargets || [],
+  });
   const settingsFile = path.join(dataDir, 'settings.json');
   const loadSettings = () => { try { return JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch { return {}; } };
   const saveSettings = (patch) => { try { fs.writeFileSync(settingsFile, JSON.stringify({ ...loadSettings(), ...patch })); } catch { /* ignore */ } };
@@ -327,6 +348,7 @@ async function createHub(opts = {}) {
     usb, airplay,
     close: () => new Promise((resolve) => {
       usb?.stop();
+      relays.closeAll();
       airplay.close();
       discovery.stop();
       for (const c of [...wssIngest.clients, ...wssView.clients]) c.terminate();

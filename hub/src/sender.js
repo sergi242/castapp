@@ -68,6 +68,12 @@ function connectSender(pair, { name = os.hostname(), width = 1920, height = 1080
       ws.send(JSON.stringify({ type: 'audio-config', codec: cfg.codec, sampleRate: cfg.sampleRate, channels: cfg.channels }));
       return true;
     },
+    /** message texte (ex. {type:'resize', width, height}) */
+    sendJson(obj) {
+      if (!accepted || !ws || ws.readyState !== 1) return false;
+      ws.send(JSON.stringify(obj));
+      return true;
+    },
     /** flags : 1 = CONFIG (SPS/PPS), 2 = image cle (H.264 Annex-B) ; 4 = trame audio */
     send(flags, data) {
       if (!accepted || !ws || ws.readyState !== 1) return false;

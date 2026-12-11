@@ -102,6 +102,12 @@
   </div>
   <form method="dialog"><button>Fermer</button></form>
 </dialog>
+<dialog id="tvDlg" class="tvdlg">
+  <div class="mixhead"><h2>Envoyer vers une télé</h2><button id="tvClose" type="button" class="ghost small" aria-label="Fermer">✕</button></div>
+  <p id="tvMsg" class="hint"></p>
+  <ul id="tvList" class="devs"></ul>
+  <p class="hint">Sur la télé : ouvre <strong>CastApp TV</strong> (même réseau que ce PC), puis clique « Autoriser » à la télécommande.</p>
+</dialog>
 <dialog id="mixer" class="mixer">
   <div class="mixhead"><h2>Son</h2><button id="mixClose" type="button" class="ghost small" aria-label="Fermer">✕</button></div>
   <label class="mixrow">Volume général <input id="mixMaster" type="range" min="0" max="150" value="100"></label>

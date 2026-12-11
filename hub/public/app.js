@@ -121,6 +121,7 @@ function makeTile(info) {
     + '<button type="button" data-act="program" aria-pressed="false" title="Afficher sur l\'écran principal (touches 1-9, ← →)">Principal</button>'
     + '<button type="button" data-act="focus" title="Agrandir dans la fenêtre (clic sur l\'écran)">Agrandir</button>'
     + '<button type="button" data-act="full" title="Plein écran (double-clic)">Plein écran</button>'
+    + '<button type="button" data-act="relay" title="Envoyer cet écran vers une télé (CastApp TV)">📺 Télé</button>'
     + '<button type="button" data-act="mute" hidden title="Couper / remettre le son de cet écran">🔊</button>'
     + '<button type="button" data-act="kick" class="danger" title="Déconnecter ce téléphone">Déconnecter</button>'
     + '</div>';
@@ -132,6 +133,7 @@ function makeTile(info) {
     const act = e.target.dataset?.act;
     if (act === 'kick') { ws.send(JSON.stringify({ type: 'kick', id: t.id })); return; }
     if (act === 'program') { sendProgram(t.id); return; }
+    if (act === 'relay') { if (t.relay?.state === 'on' || t.relay?.state === 'connecting') stopRelay(t); else chooseTv(t); return; }
     if (act === 'mute') { const n = t.el.dataset.name; Mixer.setMuted(n, !Mixer.device(n).muted); return; }
     if (MAIN) return;
     if (act === 'full') { toggleFullscreen(el); return; }
@@ -146,6 +148,35 @@ function makeTile(info) {
   return t;
 }
 
+// --- relais vers une tele CastApp TV : choix de la tele, puis envoi (la tele demande l'autorisation a la telecommande)
+async function stopRelay(t) { await fetch(`/api/relay/stop?id=${t.id}`, { method: 'POST' }).catch(() => {}); }
+
+async function chooseTv(t) {
+  const dlg = document.getElementById('tvDlg'), list = document.getElementById('tvList'), msg = document.getElementById('tvMsg');
+  list.replaceChildren(); msg.textContent = 'Recherche des télés sur le réseau…';
+  if (!dlg.open) dlg.showModal();
+  const r = await (await fetch('/api/relay/tvs')).json().catch(() => null);
+  const tvs = r?.tvs || [];
+  msg.textContent = tvs.length
+    ? `Envoyer « ${t.el.dataset.name} » vers :`
+    : 'Aucune télé trouvée. Ouvre CastApp TV sur la télé (même Wi-Fi que ce PC), puis réessaie.';
+  for (const tv of tvs) {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = 'Envoyer';
+    b.onclick = async () => {
+      b.disabled = true;
+      const res = await (await fetch(`/api/relay/start?id=${t.id}&fp=${tv.fingerprint}`, { method: 'POST' })).json().catch(() => null);
+      if (res?.ok) dlg.close(); else { msg.textContent = res?.error || 'Échec'; b.disabled = false; }
+    };
+    const n = document.createElement('span');
+    n.textContent = `${tv.name.replace(/^TV /, '')} · code ${tv.code}`;
+    li.append(n, b); list.append(li);
+  }
+  if (tvs.length) msg.textContent += ' (accepte ensuite à la télécommande)';
+}
+document.getElementById('tvClose').onclick = () => document.getElementById('tvDlg').close();
+
 function updateTile(t, info) {
   const label = t.el.querySelector('.label');
   label.textContent = info.name;
@@ -155,6 +186,15 @@ function updateTile(t, info) {
     via.textContent = `· ${info.platform === 'ios-airplay' ? 'AirPlay' : info.platform === 'android-adb' ? 'USB sans app' : info.platform === 'pc' ? `PC · ${LINK_NAMES[info.transport] || info.transport}` : (LINK_NAMES[info.transport] || info.transport)}`;
     label.appendChild(via);
   }
+  t.relay = info.relay || null;
+  if (t.relay) {
+    const r = document.createElement('span');
+    r.className = 'via';
+    r.textContent = t.relay.state === 'on' ? `· 📺 ${t.relay.name}` : t.relay.state === 'connecting' ? `· 📺 ${t.relay.name} : autorise sur la télé…` : `· 📺 ${t.relay.error}`;
+    label.appendChild(r);
+  }
+  const rb = t.el.querySelector('[data-act="relay"]');
+  rb.textContent = t.relay && t.relay.state !== 'error' ? '📺 Arrêter' : '📺 Télé';
   t.el.dataset.transport = info.transport || '';
   t.el.dataset.name = info.name;
   t.rotation = info.rotation || 0;

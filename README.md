@@ -10,6 +10,16 @@ Trois applications :
 
 ![dashboard](docs/dashboard.png)
 
+## CastApp TV (Android TV / Google TV), sans PC
+
+`android/tv/` : la télé reçoit directement l'écran du téléphone (image + son).
+
+1. Compiler : `cd android && ./gradlew :tv:assembleDebug`
+2. Installer : `adb connect <ip-de-la-télé>` puis `adb -s <ip-de-la-télé>:5555 install -r tv/build/outputs/apk/debug/tv-debug.apk`
+3. Ouvrir **CastApp TV** sur la télé ; dans l'app du téléphone, **« Trouver le PC »**, choisir « TV … », puis **Autoriser** à la télécommande.
+
+Un seul écran à la fois, canal TLS épinglé, pas de PIN : chaque connexion doit être autorisée sur la télé. Port 8765, ou 8768 et suivants s'il est déjà pris.
+
 ## Sécurité du canal
 
 - **TLS (WSS)** entre téléphone et PC. Le PC génère une fois un certificat auto-signé (conservé dans son dossier de données ; l'empreinte reste stable).
